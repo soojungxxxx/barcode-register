@@ -31,8 +31,8 @@ function drawChips() {
   const { items } = inLine(), left = items.filter(p => want(p) && !isDone(p)), later = items.filter(p => !want(p) && !isDone(p)), done = items.filter(isDone);
   $('#left').textContent = left.length ? `${left.length}개 남았어요` : '지금 등록할 건 다 했어요';
   const g = (t, a, ok) => a.length ? (t ? `<p class="gap">${t}</p>` : '') + `<div class="chips">${a.map(p => `<button class="chip${ok ? ' ok' : ''}" data-code="${esc(p.code)}">${esc(full(p))}${ok ? `<em>${p.count ?? 0}개</em>` : ''}</button>`).join('')}</div>` : '';
-  $('#chips').innerHTML = g('', left) + (left.length ? '<button class="link" id="rest">남은 건 수납장에 없어요</button>' : '') + g('등록한 제품', done, true) + g('수납장에 없는 제품', later);
-  if ($('#rest')) $('#rest').onclick = () => askAbsent(left);
+  $('#chips').innerHTML = g('', left) + (left.some(p => !p.units.length) ? '<button class="link" id="rest">남은 건 수납장에 없어요</button>' : '') + g('등록한 제품', done, true) + g('수납장에 없는 제품', later);
+  if ($('#rest')) $('#rest').onclick = () => askAbsent(left.filter(p => !p.units.length));
   $('#chips').querySelectorAll('[data-code]').forEach(b => b.onclick = () => showProduct(products.find(p => p.code === b.dataset.code)));
 }
 
@@ -84,10 +84,11 @@ function askCount(p, bc) {
   };
 }
 function showProduct(p) {
-  if (!isDone(p) && !p.pack) return want(p) ? askAbsent([p]) : toast('박스 바코드를 찍으면 연결돼요');
-  openSheet(`<h2>${esc(lineKey(p))} ${esc(full(p))}</h2><p class="sub">${p.count ?? 0}개 셌어요<br><span class="code">${p.units.map(esc).join('<br>')}${p.pack ? `<br>${esc(p.pack)} (${p.packQty}개 상자)` : ''}</span></p>
-    <div class="stack"><button class="big" id="x">닫기</button><button class="big warn" id="un">잘못 연결했어요. 비우고 다시 찍기</button></div>`);
+  if (!p.units.length && !p.pack) return want(p) ? askAbsent([p]) : toast('박스 바코드를 찍으면 연결돼요');
+  openSheet(`<h2>${esc(lineKey(p))} ${esc(full(p))}</h2><p class="sub">${p.count === null ? '바코드는 있고, 아직 세지 않았어요' : `${p.count}개 있어요`}<br><span class="code">${p.units.map(esc).join('<br>')}${p.pack ? `<br>${esc(p.pack)} (${p.packQty}개 상자)` : ''}</span></p>
+    <div class="stack">${p.units.length ? '<button class="big" id="num">개수 넣기</button>' : ''}<button class="big soft" id="x">닫기</button><button class="big warn" id="un">잘못 연결했어요. 비우고 다시 찍기</button></div>`);
   $('#x').onclick = closeSheet;
+  if ($('#num')) $('#num').onclick = () => askCount(p, p.units[0]);
   $('#un').onclick = () => { push({ action: 'unlink', id: newId(), code: p.code }); closeSheet(); drawChips(); toast(`${full(p)} 등록을 비웠어요`); };
 }
 function askAbsent(list) {

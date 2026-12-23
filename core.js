@@ -124,7 +124,8 @@ function applyLocal(j) {
     p.absent = false;
     p.count = j.mode === 'set' ? j.count : (p.count || 0) + j.count;
   }
-  if (j.action === 'absent') products.forEach(x => { if (j.codes.includes(x.code) && !(j.on && isDone(x))) x.absent = j.on; });
+  if (j.action === 'absent') products.forEach(x => { if (j.codes.includes(x.code) && !(j.on && x.units.length)) x.absent = j.on; });
+  if (j.action === 'link' && p && !findBarcode(j.barcode)) { p.units.push(j.barcode); p.absent = false; }
   if (j.action === 'unlink' && p) Object.assign(p, { units: [], pack: '', packQty: 0, count: null });
   if (j.action === 'add' && !p) products.push({ code: j.code, kind: j.kind, brand: j.brand, line: j.line, name: j.name, vol: '', price: null, base: 0, first: true, absent: false, units: [], pack: '', packQty: 0, count: null });
 }
@@ -134,8 +135,8 @@ const lineKey = p => p.kind === '염모제' ? `${p.brand} ${p.line}`.trim() : p.
 const label = p => (['산화제', '판매품'].includes(p.kind) && p.brand && !p.name.startsWith(p.brand) ? p.brand + ' ' : '') + p.name;
 const dup = p => products.some(q => q !== p && lineKey(q) === lineKey(p) && label(q) === label(p));
 const full = p => label(p) + (p.vol && dup(p) ? ` (${p.vol})` : '');
-const isDone = p => p.units.length > 0;
-const want = p => p.first && (!p.absent || isDone(p));   // 지금 등록할 제품
+const isDone = p => p.units.length > 0 && p.count !== null;   // 바코드만 모인 제품은 아직 세야 한다
+const want = p => p.first && (!p.absent || p.units.length > 0);   // 지금 등록할 제품
 function lines() {
   const m = new Map();
   products.forEach(p => {

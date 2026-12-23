@@ -149,14 +149,16 @@ function drawTake() {
   $('#next').onclick = askUser;
   drawBasket();
   startCam(bc => {
-    const p = findBarcode(bc);
+    const mine = basket.find(b => b.links && b.links.includes(bc)), p = mine ? products.find(x => x.code === mine.code) : findBarcode(bc);
     if (p) return addBasket(p, p.pack === bc ? p.packQty : 1);
     findProduct(bc);
   });
 }
-function addBasket(p, n) {
-  const x = basket.find(b => b.code === p.code);
-  if (x) x.n = Math.min(999, x.n + n); else basket.unshift({ code: p.code, n });
+/** bc: 이번에 처음 찍힌 바코드. 꺼내기를 마치면 이 제품과 연결된다 */
+function addBasket(p, n, bc) {
+  let x = basket.find(b => b.code === p.code);
+  if (x) x.n = Math.min(999, x.n + n); else basket.unshift(x = { code: p.code, n, links: [] });
+  if (bc) x.links.push(bc);
   drawBasket(p.code);
 }
 const basketSum = () => basket.reduce((s, b) => s + (products.find(p => p.code === b.code)?.price || 0) * b.n, 0);
@@ -165,7 +167,7 @@ function drawBasket(flash) {
   $('#cnt').textContent = n ? `${n}개 담았어요` : '아직 담은 게 없어요';
   $('#basket').innerHTML = basket.map(b => {
     const p = products.find(x => x.code === b.code); if (!p) return '';
-    return `<div class="row item ${flash === b.code ? 'flash' : ''}"><span class="l"><b>${esc(longName(p))}</b><em>${p.price === null ? '가격 확인 중' : won(p.price)}${p.count !== null && b.n > p.count ? ` · <u>장부에는 ${Math.max(0, p.count)}개</u>` : ''}</em></span>
+    return `<div class="row item ${flash === b.code ? 'flash' : ''}"><span class="l"><b>${esc(longName(p))}</b><em>${p.price === null ? '가격 확인 중' : won(p.price)}${p.count !== null && b.n > p.count ? ` · <u>장부에는 ${Math.max(0, p.count)}개</u>` : ''}${b.links.length ? '<br>바코드도 같이 등록해요' : ''}</em></span>
       <span class="mini"><button data-d="-1" data-c="${esc(b.code)}" aria-label="${esc(longName(p))} 하나 빼기">−</button><b>${b.n}</b><button data-d="1" data-c="${esc(b.code)}" aria-label="${esc(longName(p))} 하나 더하기">+</button></span></div>`;
   }).join('');
   $('#next').disabled = !n; $('#next').textContent = n ? `${n}개 · ${won(basketSum())} 다음` : '다음';
@@ -178,16 +180,26 @@ function drawBasket(flash) {
 const flat = s => s.toLowerCase().replace(/[\s·\-/().]/g, '');
 const search = (q, list) => { const w = q.trim().split(/\s+/).map(flat).filter(Boolean); return list.filter(p => { const t = flat(`${p.brand}${p.line}${p.name}${p.vol}${p.kind}`); return w.every(x => t.includes(x)); }); };
 function findProduct(bc) {
-  openSheet(`<h2>${bc ? '아직 등록 안 된 바코드예요' : '이름으로 찾기'}</h2><p class="sub">${bc ? '이름으로 찾아서 담아 주세요.' : '브랜드와 호수를 같이 넣으면 빨라요. 예: 밀본 7nb'}</p>
+  openSheet(`<h2>${bc ? '처음 보는 바코드예요' : '이름으로 찾기'}</h2><p class="sub">${bc ? '박스에 적힌 브랜드와 호수로 찾아 주세요. 한 번만 하면 다음부터는 찍기만 하면 돼요.' : '브랜드와 호수를 같이 넣으면 빨라요. 예: 밀본 7nb'}</p>
     <label class="f"><input id="q" autocomplete="off" placeholder="제품 이름이나 호수" aria-label="제품 이름이나 호수"></label><div id="res"></div><button class="big soft" id="x">닫기</button>`);
   $('#x').onclick = closeSheet;
   const show = () => {
     const q = $('#q').value, r = q.trim() ? search(q, products) : [];
-    r.sort((a, b) => (b.count || 0) - (a.count || 0));
+    r.sort((a, b) => (bc ? (a.units.length > 0) - (b.units.length > 0) : 0) || (b.count || 0) - (a.count || 0));
     $('#res').innerHTML = r.slice(0, 30).map(p => `<button class="row" data-code="${esc(p.code)}"><b>${esc(longName(p))}</b><span>${p.count === null ? '' : `${Math.max(0, p.count)}개 있음`}</span></button>`).join('') || (q.trim() ? '<p class="sub" style="margin-bottom:16px">찾는 제품이 없어요. 관리자에게 알려 주세요.</p>' : '');
-    $$('#res [data-code]').forEach(b => b.onclick = () => { closeSheet(true); addBasket(products.find(p => p.code === b.dataset.code), 1); });
+    $$('#res [data-code]').forEach(b => b.onclick = () => {
+      const p = products.find(x => x.code === b.dataset.code);
+      if (bc) sureProduct(p, bc); else { closeSheet(true); addBasket(p, 1); }
+    });
   };
   $('#q').oninput = show; $('#q').focus();
+}
+/** 잘못 연결하면 다음 사람부터 틀리게 찍히므로 한 번 더 묻는다 */
+function sureProduct(p, bc) {
+  openSheet(`<h2>${esc(longName(p))}, 맞아요?</h2><p class="sub">${p.vol ? esc(p.vol) + '<br>' : ''}박스에 적힌 브랜드와 호수가 같은지 봐 주세요.${p.units.length ? '<br><b>이 제품에는 다른 바코드가 이미 있어요.</b>' : ''}</p>
+    <div class="stack"><button class="big" id="ok">맞아요, 담기</button><button class="big soft" id="x">다시 고르기</button></div>`);
+  $('#ok').onclick = () => { closeSheet(true); addBasket(p, 1, bc); };
+  $('#x').onclick = () => findProduct(bc);
 }
 function askUser() {
   let user = me().id;
@@ -213,8 +225,11 @@ function askUser() {
   $('#ord').onchange = paint; $('#x').onclick = closeSheet; paint();
   $('#ok').onclick = () => {
     if (!user) { $('#sheet .err').textContent = '쓰는 분을 골라 주세요.'; return; }
-    const job = { action: 'take', id: newId(), items: basket, user, order: mode !== 'STORE' && $('#ord').checked }, n = basket.reduce((s, b) => s + b.n, 0);
-    push(job); basket = []; closeSheet(); history.back();
+    const job = { action: 'take', id: newId(), items: basket.map(b => ({ code: b.code, n: b.n })), user, order: mode !== 'STORE' && $('#ord').checked }, n = basket.reduce((s, b) => s + b.n, 0);
+    const links = basket.flatMap(b => b.links.map(bc => ({ code: b.code, bc })));
+    push(job);
+    links.forEach((l, i) => push({ action: 'link', id: `${job.id}l${i}`, code: l.code, barcode: l.bc }));
+    basket = []; closeSheet(); history.back();
     toast(`${n}개 꺼냈어요`, () => { push({ action: 'cancel', id: newId(), target: job.id }); redraw(); });
   };
 }
@@ -259,13 +274,14 @@ function drawMine() {
 const objections = () => groupOuts(data.outs.filter(o => o.state === '아니에요'));
 const noPrices = () => [...new Set(data.outs.filter(o => billed(o) && cost(o) === null).map(o => o.code))];
 const minus = () => products.filter(p => p.count !== null && p.count < 0);
-const todoCount = () => data ? objections().length + noPrices().length + minus().length : 0;
+const newLinks = () => data.links || [];
+const todoCount = () => data ? objections().length + noPrices().length + minus().length + newLinks().length : 0;
 const lateBills = () => data.bills.filter(b => b.week < data.week && b.sum !== b.paid);
 function drawAdmin() {
   const must = products.filter(want), done = must.filter(isDone).length, late = lateBills(), now = data.bills.filter(b => b.week === data.week), t = todoCount();
   const item = (s, h, d, v, c = '') => `<button class="card row2" data-go="${s}"><span><b>${h}</b><em>${d}</em></span><strong class="${c}">${v}</strong></button>`;
   $('#app').innerHTML = top_('관리') + `<div class="hero"><p class="sub">이번 주 받을 금액</p><p class="num">${won(now.reduce((s, b) => s + b.sum, 0))}</p><p class="sub">${now.filter(b => b.sum).length}명이 꺼냈어요</p></div><div class="stack">
-    ${item('todo', '확인할 것', '이의, 가격 없는 제품, 안 맞는 재고', t ? `${t}건` : '없음', t ? 'red' : '')}
+    ${item('todo', '확인할 것', '새 바코드, 이의, 가격, 안 맞는 재고', t ? `${t}건` : '없음', t ? 'red' : '')}
     ${item('bills', '정산', late.length ? `지난 주 입금 전 ${late.length}건` : '입금 확인과 사람별 금액', late.length ? won(late.reduce((s, b) => s + b.sum - b.paid, 0)) : '')}
     ${item('check', '재고 체크', '바코드 등록과 개수 세기', `${done} / ${must.length}`)}
     ${item('staff', '직원', '계정, 권한, 첫 로그인 코드', `${data.staff.length}명`)}</div>`;
@@ -295,11 +311,16 @@ function showBill(b) {
   if ($('#un')) $('#un').onclick = e => run({ action: 'unpay' }, e.target, '입금 확인을 풀었어요');
 }
 function drawTodo() {
-  const a = objections(), b = noPrices(), c = minus();
-  $('#app').innerHTML = subTop('확인할 것') + (a.length + b.length + c.length ? '' : '<div class="empty"><h2>확인할 게 없어요</h2></div>') +
+  const a = objections(), b = noPrices(), c = minus(), d = newLinks();
+  $('#app').innerHTML = subTop('확인할 것') + (a.length + b.length + c.length + d.length ? '' : '<div class="empty"><h2>확인할 게 없어요</h2></div>') +
     a.map(l => `<div class="card"><b>${esc(l[0].userName)}님이 아니라고 했어요</b><p class="sub">${md(l[0].day)} ${esc(l[0].takerName)}님이 대신 꺼냄<br>${esc(itemsText(l))} · ${sumText(l)}</p><button class="big tint" data-r="${esc(l[0].id)}">누가 쓴 건지 정하기</button></div>`).join('') +
     (b.length ? `<div class="card"><b>가격이 없는 제품</b><p class="sub">${esc(b.map(nameOf).join(', '))}<br>제품마스터 시트의 가격 칸을 채우면 금액에 들어가요.</p></div>` : '') +
     (c.length ? `<div class="card"><b>장부보다 많이 꺼낸 제품</b><p class="sub">${esc(c.map(p => `${longName(p)} ${p.count}개`).join(', '))}<br>재고 체크에서 처음부터 다시 세어 주세요.</p></div>` : '');
+  if (d.length) $('#app').insertAdjacentHTML('beforeend', `<div class="card"><b>꺼내면서 모인 바코드 ${d.length}개</b><p class="sub">제품과 바코드가 맞는지 확인해 주세요. 확인 전에도 찍을 수 있어요.</p>
+    ${d.map(l => `<button class="row" data-l="${esc(l.id)}"><span class="l"><b>${esc(nameOf(l.code))}</b><em>${l.kind === '바코드 겹침' ? '다른 제품과 바코드가 겹쳐요 · ' : ''}${l.day ? md(l.day) + ' ' : ''}${esc(l.who)} · ${esc(l.bc)}</em></span></button>`).join('')}
+    ${d.some(l => l.kind !== '바코드 겹침') ? '<button class="big tint" id="allok">모두 맞아요</button>' : ''}</div>`);
+  if ($('#allok')) $('#allok').onclick = async e => { const r = await act({ action: 'linkCheck', targets: d.filter(l => l.kind !== '바코드 겹침').map(l => l.id), yes: true }, e.target); render(); if (r.ok) toast('바코드를 확인했어요'); };
+  $$('[data-l]').forEach(x => x.onclick = () => showLink(d.find(l => l.id === x.dataset.l)));
   bindTop();
   $$('[data-r]').forEach(x => x.onclick = () => {
     const l = data.outs.filter(o => o.id === x.dataset.r), o = l[0];
@@ -309,6 +330,20 @@ function drawTodo() {
     $('#x').onclick = closeSheet;
     $$('#sheet [data-s]').forEach(s => s.onclick = async () => { $$('#sheet [data-s]').forEach(y => { y.disabled = true; }); const r = await act({ action: 'resolve', target: o.id, user: s.dataset.s }); closeSheet(); render(); if (r.ok) toast('정리했어요'); });
   });
+}
+function showLink(l) {
+  const clash = l.kind === '바코드 겹침', o = clash && findBarcode(l.bc), take = l.id.replace(/l\d+$/, ''), has = data.outs.some(x => x.id === take && x.state !== '취소');
+  openSheet(`<h2>${esc(nameOf(l.code))}</h2><p class="sub">${esc(l.who)}님이 연결함<br><span class="code">${esc(l.bc)}</span>${clash ? `<br>이 바코드는 ${esc(o ? longName(o) : '다른 제품')}에 이미 연결돼 있어요. 박스를 찾아 어느 쪽이 맞는지 봐 주세요.` : ''}</p>
+    <div class="stack">${clash ? '<button class="big" id="yes">확인했어요</button>' : '<button class="big" id="yes">맞아요</button><button class="big warn" id="no">다른 제품이에요. 연결 풀기</button>'}<button class="big soft" id="x">닫기</button></div>`);
+  $('#x').onclick = closeSheet;
+  const run = async (yes, el) => {
+    const r = await act({ action: 'linkCheck', targets: [l.id], yes }, el);
+    if (!r.ok) return;
+    closeSheet(); render(); toast(yes ? '확인했어요' : '연결을 풀었어요. 다음에 찍을 때 다시 골라요');
+    if (!yes && has) showOut(take);   // 그때 꺼낸 기록도 틀린 제품으로 남아 있다
+  };
+  $('#yes').onclick = e => run(true, e.target);
+  if ($('#no')) $('#no').onclick = e => run(false, e.target);
 }
 function drawStaff() {
   const l = [...data.staff].sort((a, b) => b.admin - a.admin || a.name.localeCompare(b.name, 'ko'));
