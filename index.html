@@ -7,17 +7,21 @@
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#17171c" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>바코드 등록</title>
+<title>플래그십 재고</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<div id="app"></div>
+<main id="app"></main>
+<nav id="tabs" aria-label="메뉴" hidden></nav>
 <div id="dim" hidden></div>
 <section id="sheet" role="dialog" aria-modal="true" hidden></section>
 <div id="toast" role="status" aria-live="polite"></div>
 <script src="config.js"></script>
 <script src="zxing.js"></script>
+<script src="core.js"></script>
+<script src="camera.js"></script>
+<script src="stockcheck.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

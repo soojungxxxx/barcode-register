@@ -1,397 +1,364 @@
 'use strict';
-const $ = (s, el = document) => el.querySelector(s);
-const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const store = {
-  get(k, d) { try { const v = localStorage.getItem('bc.' + k); return v ? JSON.parse(v) : d; } catch { return d; } },
-  set(k, v) { try { localStorage.setItem('bc.' + k, JSON.stringify(v)); } catch { /* 저장 공간이 막힌 브라우저 */ } }
-};
-const newId = () => Date.now().toString(36) + Array.from(crypto.getRandomValues(new Uint8Array(6)), b => b.toString(16).padStart(2, '0')).join('');
-
-const me = store.get('me', { who: '', pin: '' });
-let products = [];
-let queue = store.get('queue', []);     // 아직 시트에 저장되지 않은 것
-let issues = store.get('issues', []);   // 저장이 거절돼 사람이 봐야 하는 것
-let screen = 'login', line = null, offline = false;
-
-/* ---------- 서버 ---------- */
-const MSG = {
-  PIN: '비밀번호가 맞지 않아요.', NO_PIN: '시트에서 매장 비밀번호를 먼저 정해 주세요.',
-  LOCKED: '비밀번호를 여러 번 틀렸어요. 10분 뒤에 다시 해 주세요.',
-  HAS_PACK: '이 제품에는 상자 바코드가 이미 있어요.', NO_PRODUCT: '시트에서 제품을 찾을 수 없어요.',
-  NOT_FOUND: '되돌릴 기록이 없어요.', BAD_INPUT: '바코드나 수량이 올바르지 않아요.'
-};
-async function call(body) {
-  const c = new AbortController(), t = setTimeout(() => c.abort(), 40000);
-  try {
-    // text/plain 이라야 Apps Script가 사전 요청 없이 받는다
-    const r = await fetch(window.API_URL, { method: 'POST', body: JSON.stringify({ pin: me.pin, who: me.who, ...body }), signal: c.signal });
-    return await r.json();
-  } finally { clearTimeout(t); }
-}
-async function load() {
-  const before = queue.length;
-  const r = await call({ action: 'list' });
-  if (!r.ok) return r;
-  // 받는 사이에 새로 찍은 것이 있거나 보내는 중이면 화면 쪽이 더 최신이다
-  if (!before && !queue.length) products = r.products;
-  else if (!products.length) { products = r.products; queue.forEach(applyLocal); }
-  offline = false;
-  return r;
-}
-
-/* ---------- 보내기 대기줄 ---------- */
-function push(job) { queue.push(job); store.set('queue', queue); applyLocal(job); pump(); }
-let pumping = false;
-async function pump() {
-  if (pumping) return;
-  pumping = true;
-  let rejected = false;
-  while (queue.length) {
-    paintSync();
-    const job = queue[0];
-    let r;
-    try { r = await call(job); } catch { r = null; }
-    if (!r || r.error === 'BUSY' || r.error === 'SERVER') {
-      offline = true; paintSync();
-      await new Promise(f => setTimeout(f, 5000));
-      continue;
-    }
-    if (['PIN', 'NO_PIN', 'LOCKED'].includes(r.error)) { offline = true; break; }
-    offline = false;
-    queue.shift(); store.set('queue', queue);
-    if (!r.ok) {
-      rejected = true;
-      issues.push({ ...job, error: r.error, by: r.by || '' });
-      store.set('issues', issues);
-    }
-  }
-  pumping = false;
-  if (rejected) { try { await load(); } catch { /* 다음 새로고침 때 맞춘다 */ } render(); toast('저장하지 못한 것이 있어요'); }
-  paintSync();
-}
-function applyLocal(j) {
-  const p = products.find(x => x.code === j.code);
-  if (j.action === 'save' && p) {
-    j.prev ??= { units: [...p.units], pack: p.pack, packQty: p.packQty, count: p.count };
-    if (!p.units.includes(j.barcode) && p.pack !== j.barcode) {
-      if (j.packQty) { p.pack = j.barcode; p.packQty = j.packQty; } else p.units.push(j.barcode);
-    }
-    p.absent = false;
-    p.count = j.mode === 'set' ? j.count : (p.count || 0) + j.count;
-  }
-  if (j.action === 'absent') products.forEach(x => { if (j.codes.includes(x.code) && !(j.on && isDone(x))) x.absent = j.on; });
-  if (j.action === 'unlink' && p) Object.assign(p, { units: [], pack: '', packQty: 0, count: null });
-  if (j.action === 'add' && !p) products.push({ code: j.code, kind: j.kind, brand: j.brand, line: j.line, name: j.name, vol: '', first: true, units: [], pack: '', packQty: 0, count: null });
-}
-
-/* ---------- 라인 묶기 ---------- */
-const lineKey = p => p.kind === '염모제' ? `${p.brand} ${p.line}`.trim() : p.kind === '산화제' ? '산화제' : p.kind === '판매품' ? `${p.line}` : p.kind;
-const label = p => (['산화제', '판매품'].includes(p.kind) && p.brand && !p.name.startsWith(p.brand) ? p.brand + ' ' : '') + p.name;
-const dup = p => products.some(q => q !== p && lineKey(q) === lineKey(p) && label(q) === label(p));
-const full = p => label(p) + (p.vol && dup(p) ? ` (${p.vol})` : '');
-const isDone = p => p.units.length > 0;
-const want = p => p.first && (!p.absent || isDone(p));   // 지금 등록할 제품
-function lines() {
-  const m = new Map();
-  products.forEach(p => {
-    const sec = p.kind === '염모제' ? '염모제' : p.kind === '판매품' ? '판매품' : '펌제·산화제·기타', k = sec + '|' + lineKey(p);
-    if (!m.has(k)) m.set(k, { key: k, sec, name: lineKey(p), items: [] });
-    m.get(k).items.push(p);
-  });
-  const order = ['염모제', '펌제·산화제·기타', '판매품'], none = l => l.items.some(p => p.first) ? 0 : 1;
-  return [...m.values()].sort((a, b) => order.indexOf(a.sec) - order.indexOf(b.sec) || none(a) - none(b));
-}
-const inLine = () => (lines().find(l => l.key === line) || { items: [], name: '' });
-const findBarcode = bc => products.find(p => p.units.includes(bc) || p.pack === bc);
-const norm = s => { s = String(s).trim(); return /^\d{12}$/.test(s) ? '0' + s : s; };
-
-/* ---------- 화면 ---------- */
+/* ---------- 화면 이동 ---------- */
 const ICON_BACK = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>';
+const icon = d => `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const TABS = [
+  ['home', '홈', icon('<path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/>')],
+  ['stock', '재고', icon('<path d="M4 8l8-4 8 4v8l-8 4-8-4z"/><path d="M4 8l8 4 8-4M12 12v8"/>')],
+  ['mine', '내 정산', icon('<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>')],
+  ['admin', '관리', icon('<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>')]
+];
+const DRAW = { home: drawHome, stock: drawStock, mine: drawMine, admin: drawAdmin, take: drawTake, check: drawCheck, scan: drawScan, bills: drawBills, todo: drawTodo, staff: drawStaff };
+const PARENT = { take: 'home', check: 'admin', scan: 'check', bills: 'admin', todo: 'admin', staff: 'admin' };
+const isTab = s => !PARENT[s];
 function render() {
-  if (screen === 'login') return drawLogin();
-  if (screen === 'home') return drawHome();
-  drawScan();
+  if (!data) return drawLogin();
+  if (['admin', 'check', 'scan', 'bills', 'todo', 'staff'].includes(screen) && !me().admin) screen = 'home';
+  $('#tabs').hidden = !isTab(screen);
+  $('#tabs').innerHTML = TABS.filter(t => t[0] !== 'admin' || me().admin).map(([k, n, i]) =>
+    `<button data-tab="${k}" ${k === screen ? 'aria-current="page"' : ''}>${i}<span>${n}</span>${k === 'admin' && todoCount() ? '<i aria-label="확인할 것 있음"></i>' : ''}</button>`).join('');
+  $$('[data-tab]').forEach(b => b.onclick = () => { screen = b.dataset.tab; render(); scrollTo(0, 0); });
+  $('#app').classList.toggle('tabbed', isTab(screen));
+  DRAW[screen](); paintSync();
 }
-function drawLogin(err = '') {
-  $('#app').innerHTML = `<form class="login"><h1>바코드 등록</h1><p class="sub">박스를 찍고 제품을 골라 연결해요.</p>
-    <label class="f">이름<input name="who" autocomplete="name" maxlength="20" required value="${esc(me.who)}"></label>
-    <label class="f">매장 비밀번호<input name="pin" type="password" autocomplete="current-password" required></label>
-    <p class="err" role="alert">${esc(err)}</p><button class="big">시작하기</button></form>`;
-  $('form').onsubmit = async e => {
-    e.preventDefault();
-    me.who = e.target.who.value.trim(); me.pin = e.target.pin.value.trim();
-    await enter($('.big'));
-  };
+/** 새 데이터를 받았을 때. 카메라나 입력 중인 화면은 필요한 곳만 바꾼다 */
+function redraw() {
+  if (!data) return;
+  if (screen === 'scan') drawChips(); else if (screen === 'take') drawBasket();
+  else if ($('#sheet').hidden && document.activeElement?.tagName !== 'INPUT') render();
 }
-async function enter(btn) {
-  if (!window.API_URL) return drawLogin('아직 시트와 연결되지 않았어요.');
-  if (btn) { btn.disabled = true; btn.textContent = '불러오는 중'; }
-  let r;
-  try { r = await load(); } catch { return drawLogin('연결하지 못했어요. 인터넷을 확인하고 다시 눌러 주세요.'); }
-  if (!r.ok) return drawLogin(MSG[r.error] || '잠시 후 다시 해 주세요.');
-  store.set('me', me);
-  screen = 'home'; render(); pump();
-}
-function drawHome() {
-  const must = products.filter(want), done = must.filter(isDone).length, all = products.filter(isDone).length;
-  let html = `<div class="top"><span class="sub">${esc(me.who)}님</span><button class="sync" id="sync"></button></div>
-    <div class="hero"><p class="sub">지금 등록할 제품</p><p class="num">${done}<small> / ${must.length}개</small></p>
-    <div class="bar"><i style="width:${must.length ? done / must.length * 100 : 0}%"></i></div>
-    ${all > done ? `<p class="sub" style="margin-top:10px">첫 입고 때 등록할 제품도 ${all - done}개 끝냈어요</p>` : ''}</div>`;
-  issues.forEach((x, i) => {
-    const p = products.find(q => q.code === x.code), o = products.find(q => q.code === x.by);
-    html += `<div class="issue"><b>${esc(p ? `${lineKey(p)} ${full(p)}` : x.name || x.code || '')} 저장 안 됨</b>
-      <p class="sub">${x.error === 'TAKEN' ? `이 바코드는 다른 분이 ${esc(o ? `${lineKey(o)} ${full(o)}` : x.by)}에 먼저 연결했어요. 박스를 다시 확인해 주세요.` : esc(MSG[x.error] || '다시 등록해 주세요.')}</p>
-      <button class="link" data-issue="${i}">확인했어요</button></div>`;
-  });
-  let sec = '';
-  lines().forEach(l => {
-    if (l.sec !== sec) { sec = l.sec; html += `<p class="sec">${esc(sec)}</p>`; }
-    const m = l.items.filter(want), d = m.filter(isDone).length;
-    html += `<button class="row" data-line="${esc(l.key)}"><b>${esc(l.name)}</b><span class="${m.length && d === m.length ? 'done' : ''}">${!m.length ? '첫 입고 때' : d === m.length ? '다 했어요' : `${d} / ${m.length}`}</span></button>`;
-  });
-  $('#app').innerHTML = html;
-  $('#sync').onclick = refresh;
-  $('#app').querySelectorAll('[data-line]').forEach(b => b.onclick = () => { line = b.dataset.line; go('scan'); });
-  $('#app').querySelectorAll('[data-issue]').forEach(b => b.onclick = () => { issues.splice(+b.dataset.issue, 1); store.set('issues', issues); render(); });
-  paintSync();
-}
-function go(s) {
-  if (s === 'scan') history.pushState({ s }, '');
-  screen = s; closeSheet(); render(); scrollTo(0, 0);
-}
-addEventListener('popstate', () => { if (screen === 'scan') { stopCam(); screen = 'home'; closeSheet(); render(); } });
+function go(s) { if (!isTab(s)) history.pushState({ s }, ''); screen = s; closeSheet(); render(); scrollTo(0, 0); }
+addEventListener('popstate', () => { if (PARENT[screen]) { stopCam(); screen = PARENT[screen]; closeSheet(); render(); scrollTo(0, 0); } });
+const top_ = t => `<div class="top"><h2>${esc(t)}</h2><button class="sync" id="sync"></button></div>`;
+const subTop = t => `<div class="top"><button class="back" aria-label="뒤로">${ICON_BACK}</button><h2 style="flex:1">${esc(t)}</h2><button class="sync" id="sync"></button></div>`;
+function bindTop() { if ($('.back')) $('.back').onclick = () => history.back(); if ($('#sync')) $('#sync').onclick = refresh; }
 async function refresh() {
   if (queue.length) return pump();
-  try {
-    const r = await load();
-    if (!r.ok) { if (['PIN', 'NO_PIN'].includes(r.error)) { stopCam(); screen = 'login'; drawLogin(MSG[r.error]); } return; }
-  } catch { offline = true; }
-  if (screen === 'home') render(); else if (screen === 'scan') drawChips();
-  paintSync();
-}
-function paintSync() {
-  const el = $('#sync'); if (!el) return;
-  el.className = 'sync' + (offline ? ' bad' : '');
-  el.textContent = offline ? (queue.length ? `저장 대기 ${queue.length}개` : '연결 안 됨') : queue.length ? `저장 중 ${queue.length}` : '저장됨';
-}
-function drawScan() {
-  const l = inLine();
-  $('#app').innerHTML = `<div class="top"><button class="back" aria-label="뒤로">${ICON_BACK}</button><h2 style="flex:1">${esc(l.name)}</h2><button class="sync" id="sync"></button></div>
-    <div class="cam"><video playsinline muted autoplay></video><div class="aim"></div><p>박스 바코드를 네모 안에 맞춰 주세요</p></div>
-    <div class="under"><span class="sub" id="left"></span><button class="link" id="type">숫자로 입력</button></div><div id="chips"></div>
-    <button class="link" id="new" style="margin-top:16px">목록에 없는 제품이에요</button>`;
-  $('.back').onclick = () => history.back();
-  $('#sync').onclick = refresh;
-  $('#type').onclick = askNumber;
-  $('#new').onclick = () => askNew('');
-  drawChips(); paintSync(); startCam();
-}
-function drawChips() {
-  const { items } = inLine(), left = items.filter(p => want(p) && !isDone(p)), later = items.filter(p => !want(p) && !isDone(p)), done = items.filter(isDone);
-  $('#left').textContent = left.length ? `${left.length}개 남았어요` : '지금 등록할 건 다 했어요';
-  const g = (t, a, ok) => a.length ? (t ? `<p class="gap">${t}</p>` : '') + `<div class="chips">${a.map(p => `<button class="chip${ok ? ' ok' : ''}" data-code="${esc(p.code)}">${esc(full(p))}${ok ? `<em>${p.count ?? 0}개</em>` : ''}</button>`).join('')}</div>` : '';
-  $('#chips').innerHTML = g('', left) + (left.length ? '<button class="link" id="rest">남은 건 수납장에 없어요</button>' : '') + g('등록한 제품', done, true) + g('수납장에 없는 제품', later);
-  if ($('#rest')) $('#rest').onclick = () => askAbsent(left);
-  $('#chips').querySelectorAll('[data-code]').forEach(b => b.onclick = () => showProduct(products.find(p => p.code === b.dataset.code)));
+  try { await load(); } catch { offline = true; }
+  redraw(); paintSync();
 }
 
-/* ---------- 아래에서 올라오는 창 ---------- */
-let paused = false, focusBack = null;
-function openSheet(html) {
-  paused = true; focusBack ??= document.activeElement;
-  const s = $('#sheet'); s.innerHTML = html; s.hidden = false; $('#dim').hidden = false; s.scrollTop = 0;
-  $('#app').inert = true;
-  s.tabIndex = -1; s.focus({ preventScroll: true });
-}
-function closeSheet() {
-  $('#sheet').hidden = true; $('#dim').hidden = true; $('#app').inert = false;
-  if (focusBack && focusBack.isConnected) focusBack.focus({ preventScroll: true });
-  focusBack = null; last = ''; hits = 0;
-  setTimeout(() => { paused = !$('#sheet').hidden; }, 500);
-}
-$('#dim').onclick = closeSheet;
-addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#sheet').hidden) closeSheet(); });
-
-function onCode(raw) {
-  const bc = norm(raw), p = findBarcode(bc);
-  if (p) return askCount(p, bc);
-  pick(bc, false);
-}
-function pick(bc, showAll) {
-  const { items } = inLine(), a = items.filter(p => want(p) && !isDone(p)), b = items.filter(p => !want(p) && !isDone(p)), c = items.filter(isDone);
-  const chips = x => `<div class="chips">${x.map(p => `<button class="chip" data-code="${esc(p.code)}">${esc(full(p))}</button>`).join('')}</div>`;
-  openSheet(`<h2>어떤 제품이에요?</h2><p class="sub code">${esc(bc)}</p>${a.length ? chips(a) : ''}
-    ${b.length ? `<p class="gap">수납장에 없는 제품</p>${chips(b)}` : ''}
-    ${c.length ? (showAll || !(a.length + b.length) ? `<p class="gap">이미 등록한 제품에 바코드 더하기</p>${chips(c)}` : '<button class="link" id="more">이미 등록한 제품인데 바코드가 달라요</button>') : ''}
-    <div class="stack" style="margin-top:20px"><button class="big soft" id="none">목록에 없는 제품이에요</button><button class="big soft" id="x">다시 찍기</button></div>`);
-  $('#sheet').querySelectorAll('[data-code]').forEach(el => el.onclick = () => askCount(products.find(p => p.code === el.dataset.code), bc));
-  if ($('#more')) $('#more').onclick = () => pick(bc, true);
-  $('#none').onclick = () => askNew(bc);
-  $('#x').onclick = closeSheet;
-}
-function askCount(p, bc) {
-  const known = p.units.includes(bc) || p.pack === bc, isPack = p.pack === bc, counted = p.count !== null;
-  let mode = 'add';
-  openSheet(`<h2>${esc(lineKey(p))} ${esc(full(p))}</h2><p class="sub">${known ? '이미 등록한 바코드예요. ' : ''}${counted ? `지금까지 ${p.count}개 셌어요.` : '수납장에 몇 개 있어요?'}</p>
-    ${counted ? '<div class="seg"><button data-m="add" aria-pressed="true">더하기</button><button data-m="set" aria-pressed="false">처음부터 다시 세기</button></div>' : ''}
-    <div class="step"><button id="minus" aria-label="하나 빼기">−</button><input id="n" type="number" inputmode="numeric" min="0" max="9999" value="1" aria-label="수량"><button id="plus" aria-label="하나 더하기">+</button></div>
-    ${known ? (isPack ? `<p class="sub">${p.packQty}개 든 상자예요. 상자 수를 넣어 주세요.</p>` : '') : `<label class="check"><input type="checkbox" id="pk"><span>여러 개 든 상자 바코드예요</span><input class="q" id="pq" type="number" inputmode="numeric" min="2" max="999" placeholder="몇 개" aria-label="상자에 든 개수" hidden></label>`}
-    <p class="err" role="alert"></p>
-    <div class="stack"><button class="big" id="ok">저장하기</button>${known ? '<button class="big warn" id="same">다른 제품인데 바코드가 같아요</button>' : ''}<button class="big soft" id="x">취소</button></div>`);
-  const n = $('#n'), bump = d => { n.value = Math.max(0, (parseInt(n.value, 10) || 0) + d); };
-  $('#minus').onclick = () => bump(-1); $('#plus').onclick = () => bump(1);
-  n.onfocus = () => n.select();
-  if ($('#pk')) $('#pk').onchange = e => { $('#pq').hidden = !e.target.checked; if (e.target.checked) $('#pq').focus(); };
-  $('#sheet').querySelectorAll('[data-m]').forEach(b => b.onclick = () => { mode = b.dataset.m; $('#sheet').querySelectorAll('[data-m]').forEach(x => x.setAttribute('aria-pressed', x === b)); });
-  $('#x').onclick = closeSheet;
-  if ($('#same')) $('#same').onclick = () => { push({ action: 'same', id: newId(), code: p.code, barcode: bc }); closeSheet(); toast('확인할 것으로 남겨 뒀어요'); };
-  $('#ok').onclick = () => {
-    const v = Number(n.value), pk = $('#pk') && $('#pk').checked, q = pk ? Number($('#pq').value) : isPack ? p.packQty : 1;
-    const bad = m => { $('#sheet .err').textContent = m; };
-    if (n.value === '' || !Number.isInteger(v) || v < 0 || v * q > 9999) return bad('수량을 확인해 주세요.');
-    if (pk && (!Number.isInteger(q) || q < 2)) return bad('상자에 몇 개 들었는지 넣어 주세요.');
-    if (pk && p.pack) return bad(MSG.HAS_PACK);
-    const job = { action: 'save', id: newId(), code: p.code, barcode: bc, count: v * q, mode, packQty: pk ? q : 0 };
-    push(job); closeSheet(); drawChips();
-    toast(`${full(p)} ${v * q}개 저장했어요`, () => {
-      Object.assign(p, job.prev, { units: [...job.prev.units] });
-      push({ action: 'undo', id: job.id }); drawChips();
-    });
-  };
-}
-function showProduct(p) {
-  if (!isDone(p) && !p.pack) return want(p) ? askAbsent([p]) : toast('박스 바코드를 찍으면 연결돼요');
-  openSheet(`<h2>${esc(lineKey(p))} ${esc(full(p))}</h2><p class="sub">${p.count ?? 0}개 셌어요<br><span class="code">${p.units.map(esc).join('<br>')}${p.pack ? `<br>${esc(p.pack)} (${p.packQty}개 상자)` : ''}</span></p>
-    <div class="stack"><button class="big" id="x">닫기</button><button class="big warn" id="un">잘못 연결했어요. 비우고 다시 찍기</button></div>`);
-  $('#x').onclick = closeSheet;
-  $('#un').onclick = () => { push({ action: 'unlink', id: newId(), code: p.code }); closeSheet(); drawChips(); toast(`${full(p)} 등록을 비웠어요`); };
-}
-function askAbsent(list) {
-  const one = list.length === 1;
-  openSheet(`<h2>${one ? `${esc(full(list[0]))}, 수납장에 없어요?` : `남은 ${list.length}개가 수납장에 없어요?`}</h2>
-    <p class="sub">${one ? '있으면 박스 바코드를 찍어 주세요.' : esc(list.map(full).join(', '))}<br>없는 걸로 해 두면 할 일에서 빠지고, 나중에 들어오면 그때 찍으면 돼요.</p>
-    <div class="stack"><button class="big" id="ok">없는 걸로 할게요</button><button class="big soft" id="x">닫기</button></div>`);
-  $('#x').onclick = closeSheet;
-  $('#ok').onclick = () => {
-    const codes = list.map(p => p.code);
-    push({ action: 'absent', id: newId(), codes, on: true }); closeSheet(); drawChips();
-    toast(one ? `${full(list[0])} 뺐어요` : `${list.length}개 뺐어요`, () => { push({ action: 'absent', id: newId(), codes, on: false }); drawChips(); });
-  };
-}
-function askNumber() {
-  openSheet(`<h2>바코드 숫자를 넣어 주세요</h2><p class="sub">막대 아래에 적힌 숫자예요.</p><form><label class="f"><input id="bc" inputmode="numeric" autocomplete="off" maxlength="48" aria-label="바코드 숫자"></label><p class="err" role="alert"></p><button class="big">확인</button></form>`);
-  $('#bc').focus();
-  $('#sheet form').onsubmit = e => {
+/* ---------- 로그인 ---------- */
+function signOut(msg) { stopCam(); token = ''; data = null; products = []; store.del('token'); store.del('data'); closeSheet(); $('#tabs').hidden = true; drawLogin(msg); }
+const pw = (name, label, auto) => `<label class="f">${label}<input name="${name}" type="password" inputmode="numeric" maxlength="6" autocomplete="${auto}" required></label>`;
+function drawLogin(err = '') {
+  screen = 'login';
+  $('#app').className = '';
+  $('#app').innerHTML = `<form class="login"><h1>플래그십 재고</h1><p class="sub">처음이면 관리자가 알려준 6자리 코드를 넣어 주세요.</p>
+    <label class="f">이름<input name="who" autocomplete="username" maxlength="20" required value="${esc(store.get('name', ''))}"></label>
+    ${pw('pass', '비밀번호 또는 첫 로그인 코드', 'current-password')}<p class="err" role="alert">${esc(err)}</p><button class="big">로그인</button></form>`;
+  $('form').onsubmit = async e => {
     e.preventDefault();
-    const v = norm($('#bc').value.replace(/\s/g, ''));
-    if (!/^[0-9A-Za-z][0-9A-Za-z.\-/]{3,47}$/.test(v)) { $('#sheet .err').textContent = '숫자를 다시 확인해 주세요.'; return; }
-    if (/^\d{13}$/.test(v) && [...v].reduce((s, d, i) => s + d * (i % 2 ? 3 : 1), 0) % 10) { $('#sheet .err').textContent = '숫자 하나가 틀린 것 같아요. 다시 확인해 주세요.'; return; }
-    onCode(v);
+    const name = e.target.who.value.trim(), pass = e.target.pass.value.trim(), b = $('.big');
+    b.disabled = true; b.textContent = '확인하는 중';
+    let r; try { r = await call({ action: 'login', name, pass }); } catch { r = { error: 'NET' }; }
+    if (r.first) return drawClaim(name, pass);
+    if (!r.ok) { b.disabled = false; b.textContent = '로그인'; $('.err').textContent = r.error === 'NET' ? '연결하지 못했어요. 인터넷을 확인해 주세요.' : MSG[r.error] || MSG.SERVER; return; }
+    await enter(name, r.token);
   };
 }
-function askNew(bc) {
-  const l = inLine(), f = l.items[0];
-  openSheet(`<h2>새 제품 추가</h2><p class="sub">${esc(l.name)}에 넣을게요. 가격은 나중에 시트에서 채워요.</p><form><label class="f">제품명이나 호수<input id="nm" maxlength="40" autocomplete="off"></label><p class="err" role="alert"></p><button class="big">추가하기</button></form>`);
-  $('#nm').focus();
-  $('#sheet form').onsubmit = e => {
+function drawClaim(name, code) {
+  $('#app').innerHTML = `<form class="login"><h1>${esc(name)}님,<br>비밀번호를 정해 주세요</h1><p class="sub">숫자 6자리예요. 이 폰에서는 다시 묻지 않아요.</p>
+    ${pw('a', '새 비밀번호', 'new-password')}${pw('b', '한 번 더', 'new-password')}<p class="err" role="alert"></p><button class="big">시작하기</button></form>`;
+  $('form').a.focus();
+  $('form').onsubmit = async e => {
     e.preventDefault();
-    const name = $('#nm').value.replace(/\s+/g, ' ').replace(/^[\s=+@\-']+/, '').trim();
-    if (!name) { $('#sheet .err').textContent = '이름을 넣어 주세요.'; return; }
-    const brand = f.kind === '염모제' ? f.brand : '', ln = ['염모제', '판매품'].includes(f.kind) ? f.line : f.kind;
-    const code = [brand, ln, name].map(x => x.replace(/\s+/g, '')).filter(Boolean).join('-');
-    if (l.items.some(p => p.code === code || p.name.replace(/\s/g, '') === name.replace(/\s/g, ''))) { $('#sheet .err').textContent = '이미 목록에 있는 제품이에요.'; return; }
-    push({ action: 'add', id: newId(), code, kind: f.kind, brand, line: ln, name });
-    drawChips();
-    const p = products.find(x => x.code === code);
-    if (bc) askCount(p, bc); else { closeSheet(); toast(`${name} 추가했어요. 이제 찍어 주세요`); }
+    const a = e.target.a.value, bad = m => { $('.err').textContent = m; }, b = $('.big');
+    if (!/^\d{6}$/.test(a)) return bad('숫자 6자리로 넣어 주세요.');
+    if (a !== e.target.b.value) return bad('두 번호가 달라요.');
+    b.disabled = true;
+    let r; try { r = await call({ action: 'claim', name, pass: code, newPass: a }); } catch { r = {}; }
+    if (!r.ok) { b.disabled = false; return bad(MSG[r.error] || MSG.SERVER); }
+    await enter(name, r.token);
   };
 }
-let toastT;
-function toast(msg, undo) {
-  const t = $('#toast'); clearTimeout(toastT);
-  t.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button>되돌리기</button>' : ''}`;
-  if (undo) $('button', t).onclick = () => { t.classList.remove('on'); undo(); };
-  t.classList.add('on');
-  toastT = setTimeout(() => t.classList.remove('on'), undo ? 6000 : 3000);
+async function enter(name, t) {
+  token = t; store.set('token', t); store.set('name', name);
+  const old = store.get('owner', '');
+  if (old && old !== t.split('.')[0]) { queue = []; issues = []; store.set('queue', []); store.set('issues', []); }   // 다른 사람이 남긴 기록을 내 이름으로 보내지 않는다
+  store.set('owner', t.split('.')[0]);
+  $('#app').innerHTML = '<div class="login"><h1>불러오는 중</h1></div>';
+  let r; try { r = await load(); } catch { r = null; }
+  if (!r) return drawLogin('연결하지 못했어요. 다시 해 주세요.');
+  if (!r.ok) return data || drawLogin(MSG[r.error] || MSG.SERVER);
+  screen = 'home'; render(); pump();
 }
 
-/* ---------- 카메라 ---------- */
-let stream = null, camRun = 0, last = '', hits = 0, audio = null, wake = null;
-const canvas = document.createElement('canvas');
-ZXingWASM.prepareZXingModule({ overrides: { locateFile: f => f.endsWith('.wasm') ? 'zxing_reader.wasm' : f } });
-const READ = { formats: ['EAN13', 'EAN8', 'UPCA', 'UPCE', 'Code128', 'Code39', 'ITF'], tryHarder: true, tryInvert: false, maxNumberOfSymbols: 1 };
-document.addEventListener('pointerdown', () => { try { audio ??= new (window.AudioContext || window.webkitAudioContext)(); if (audio.state === 'suspended') audio.resume(); } catch { /* 소리 없이 */ } });
-function beep() {
-  if (navigator.vibrate) navigator.vibrate(40);
-  if (!audio) return;
-  const o = audio.createOscillator(), g = audio.createGain();
-  o.frequency.value = 1320; g.gain.setValueAtTime(.15, audio.currentTime); g.gain.exponentialRampToValueAtTime(.001, audio.currentTime + .12);
-  o.connect(g).connect(audio.destination); o.start(); o.stop(audio.currentTime + .12);
+/* ---------- 홈 ---------- */
+const groupOuts = list => { const m = new Map(); list.forEach(o => { if (!m.has(o.id)) m.set(o.id, []); m.get(o.id).push(o); }); return [...m.values()]; };
+const cost = o => o.kind === '구매' ? (o.price ?? products.find(p => p.code === o.code)?.price ?? null) : 0;
+const itemsText = l => l.map(o => `${nameOf(o.code)} ${o.n}개`).join(', ');
+const sumText = l => l.some(o => cost(o) === null) ? '가격 확인 중' : won(l.reduce((s, o) => s + cost(o) * o.n, 0));
+const myBill = w => data.bills.find(b => b.week === w && b.staff === me().id);
+function drawHome() {
+  const b = myBill(data.week), late = data.bills.filter(x => x.staff === me().id && x.week < data.week && x.sum - x.paid > 0);
+  const ask = groupOuts(data.outs.filter(o => o.user === me().id && o.state === '확인중' && o.taker !== me().id));
+  const today = groupOuts(data.outs.filter(o => o.day === data.today && o.taker === me().id && o.state !== '취소')).reverse();
+  $('#app').innerHTML = `<div class="top"><span class="sub">${esc(me().name)}님</span><button class="sync" id="sync"></button></div>
+    <div class="hero"><p class="sub">이번 주 낼 금액</p><p class="num">${won(b ? b.sum : 0)}</p>
+      <p class="sub">${b && b.noPrice ? `가격 확인 중인 제품 ${b.noPrice}개는 빠져 있어요. ` : ''}${md(addDays(data.week, 7))} 월요일에 입금해요</p></div>
+    ${issues.map((x, i) => `<div class="card bad"><b>저장 안 됨</b><p class="sub">${esc(issueText(x))}</p><button class="link" data-issue="${i}">확인했어요</button></div>`).join('')}
+    ${late.map(x => `<button class="card row2" data-mine><span><b>${weekName(x.week)} 입금 전이에요</b><em>${weekSpan(x.week)}</em></span><strong>${won(x.sum - x.paid)}</strong></button>`).join('')}
+    ${ask.map(l => `<div class="card"><b>${esc(l[0].takerName)}님이 대신 꺼냈어요</b><p class="sub">${esc(itemsText(l))}<br>${l[0].kind === '구매' ? sumText(l) : '미리 주문한 제품이라 0원'}</p>
+      <div class="two"><button class="big soft" data-no="${esc(l[0].id)}">아니에요</button><button class="big tint" data-yes="${esc(l[0].id)}">맞아요</button></div><p class="fine">답하지 않으면 오늘이 지나고 확정돼요.</p></div>`).join('')}
+    <button class="big" id="take">꺼내기</button>
+    ${today.length ? `<p class="sec">오늘 꺼낸 것</p>${today.map(outRow).join('')}` : ''}
+    <button class="link quiet" id="out">로그아웃</button>`;
+  bindTop(); bindOut();
+  $('#take').onclick = () => go('take');
+  $('#out').onclick = () => {
+    if (queue.length) return toast('아직 저장 중인 것이 있어요. 잠시 후 다시 해 주세요');
+    call({ action: 'logout' }).catch(() => {}); signOut();
+  };
+  $$('[data-mine]').forEach(x => x.onclick = () => { screen = 'mine'; render(); });
+  $$('[data-issue]').forEach(x => x.onclick = () => { issues.splice(+x.dataset.issue, 1); store.set('issues', issues); render(); });
+  const say = (id, yes) => { push({ action: 'answer', id: newId(), target: id, yes }); render(); toast(yes ? '확인했어요' : '관리자에게 알렸어요. 금액에서 뺐어요'); };
+  $$('[data-yes]').forEach(x => x.onclick = () => say(x.dataset.yes, true));
+  $$('[data-no]').forEach(x => x.onclick = () => say(x.dataset.no, false));
 }
-function camMsg(t) {
-  const c = $('.cam'); if (!c) return;
-  c.insertAdjacentHTML('beforeend', `<p class="msg">${esc(t)}<button>다시 켜기</button></p>`);
-  $('.msg button', c).onclick = () => { $('.msg', c).remove(); startCam(); };
+function issueText(x) {
+  const o = products.find(q => q.code === x.by);
+  if (x.error === 'TAKEN') return `${nameOf(x.code)}: 이 바코드는 ${o ? longName(o) : x.by}에 이미 연결돼 있어요. 박스를 다시 확인해 주세요.`;
+  const what = x.action === 'take' ? '꺼내기: ' + x.items.map(i => `${nameOf(i.code)} ${i.n}개`).join(', ') + '. ' : x.code ? nameOf(x.code) + ': ' : '';
+  return what + (MSG[x.error] || '다시 해 주세요.');
 }
-async function startCam() {
-  stopCam();
-  const run = ++camRun;
-  if (!navigator.mediaDevices?.getUserMedia) return camMsg('이 창에서는 카메라를 쓸 수 없어요. 크롬이나 사파리에서 열어 주세요.');
-  let s;
-  try { s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } }); }
-  catch (e) { return run === camRun && camMsg(e.name === 'NotAllowedError' ? '카메라가 막혀 있어요. 브라우저 설정에서 카메라를 허용해 주세요.' : '카메라를 켜지 못했어요. 다른 앱이 쓰고 있는지 확인해 주세요.'); }
-  const v = $('.cam video');
-  if (run !== camRun || !v) return s.getTracks().forEach(t => t.stop());
-  stream = s; v.srcObject = s;
-  v.play().catch(() => {});
-  const track = s.getVideoTracks()[0], cap = track.getCapabilities?.() || {};
-  track.onended = () => { if (run === camRun) camMsg('카메라가 꺼졌어요.'); };
-  if (cap.focusMode?.includes('continuous')) track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
-  if (cap.torch) {
-    let on = false;
-    $('.cam').insertAdjacentHTML('beforeend', '<button class="torch" aria-pressed="false">손전등</button>');
-    $('.torch').onclick = () => { on = !on; $('.torch').setAttribute('aria-pressed', on); track.applyConstraints({ advanced: [{ torch: on }] }).catch(() => {}); };
-  }
-  try { wake = await navigator.wakeLock?.request('screen'); } catch { /* 화면 꺼짐 방지 미지원 */ }
-  loop(run, v);
+const who = o => o.kind === '매장' ? '매장에서 사용' : o.user === o.taker ? '' : `${o.takerName}님이 ${o.userName}님 대신`;
+const tag = l => ({ 확인중: '확인 기다리는 중', 아니에요: '관리자 확인 중', 취소: '취소함' }[l[0].state] || '');
+function outRow(l) {
+  const o = l[0], bits = [o.at, who(o), o.kind === '주문분' ? '미리 주문한 제품' : '', tag(l)].filter(Boolean).join(' · ');
+  return `<button class="row out ${o.state === '취소' ? 'off' : ''}" data-out="${esc(o.id)}"><span class="l"><b>${esc(itemsText(l))}</b><em>${esc(bits)}</em></span><strong>${o.kind === '구매' ? sumText(l) : '0원'}</strong></button>`;
 }
-function stopCam() { camRun++; stream?.getTracks().forEach(t => t.stop()); stream = null; wake?.release?.().catch(() => {}); wake = null; }
-async function loop(run, v) {
-  while (run === camRun) {
-    if (!paused && v.videoWidth && !document.hidden) {
-      try {
-        const text = await readFrame(v);
-        if (run !== camRun) return;
-        if (text && !paused) {
-          hits = text === last ? hits + 1 : 1; last = text;
-          if (hits >= 2) {   // 두 번 연속 같은 값일 때만 받아들인다
-            hits = 0; beep();
-            const a = $('.aim'); a.classList.add('hit'); setTimeout(() => a.classList.remove('hit'), 400);
-            onCode(text);
-          }
-        }
-      } catch (e) { console.error(e); if (run === camRun) camMsg('바코드 인식 기능을 불러오지 못했어요.'); return; }
-    }
-    await new Promise(f => setTimeout(f, 60));
-  }
+function bindOut() { $$('[data-out]').forEach(b => b.onclick = () => showOut(b.dataset.out)); }
+function showOut(id) {
+  const l = data.outs.filter(o => o.id === id), o = l[0];
+  const paid = data.bills.some(b => b.week === o.week && b.staff === o.user && b.paid), can = o.state !== '취소' && !paid && (me().admin || (o.taker === me().id && o.day === data.today));
+  openSheet(`<h2>${md(o.day)} ${esc(o.at)}</h2><p class="sub">꺼낸 사람 ${esc(o.takerName)} · 쓴 사람 ${esc(o.userName)}${tag(l) ? ' · ' + tag(l) : ''}</p>
+    ${l.map(x => `<div class="row"><span class="l"><b>${esc(nameOf(x.code))}</b><em>${x.n}개</em></span><strong>${cost(x) === null ? '가격 확인 중' : won(cost(x) * x.n)}</strong></div>`).join('')}
+    <div class="stack" style="margin-top:16px">${can ? '<button class="big warn" id="c">취소하고 수납장에 넣었어요</button>' : ''}<button class="big soft" id="x">닫기</button></div>`);
+  $('#x').onclick = closeSheet;
+  if (can) $('#c').onclick = () => { push({ action: 'cancel', id: newId(), target: id }); closeSheet(); render(); toast('취소했어요. 재고를 되돌렸어요'); };
 }
-/** 화면에 보이는 네모 부분만 잘라서 읽는다. 옆 박스 바코드가 읽히는 것을 막는다 */
-async function readFrame(v) {
-  const box = v.getBoundingClientRect(), a = $('.aim').getBoundingClientRect(), k = Math.max(box.width / v.videoWidth, box.height / v.videoHeight);
-  const x = (a.left - box.left + (v.videoWidth * k - box.width) / 2) / k, y = (a.top - box.top + (v.videoHeight * k - box.height) / 2) / k;
-  const w = a.width / k, h = a.height / k, z = Math.min(1, 1200 / w);
-  canvas.width = Math.round(w * z); canvas.height = Math.round(h * z);
-  const c = canvas.getContext('2d', { willReadFrequently: true });
-  c.drawImage(v, x, y, w, h, 0, 0, canvas.width, canvas.height);
-  const r = await ZXingWASM.readBarcodes(c.getImageData(0, 0, canvas.width, canvas.height), READ);
-  return r[0]?.isValid ? r[0].text : '';
+
+/* ---------- 꺼내기 ---------- */
+let basket = [];
+function drawTake() {
+  $('#app').innerHTML = subTop('꺼내기') + `<div class="cam"><video playsinline muted autoplay></video><div class="aim"></div><p>꺼낸 박스의 바코드를 비춰 주세요</p></div>
+    <div class="under"><span class="sub" id="cnt"></span><button class="link" id="find">이름으로 찾기</button></div><div id="basket"></div><div class="dock"><button class="big" id="next"></button></div>`;
+  bindTop();
+  $('#find').onclick = () => findProduct('');
+  $('#next').onclick = askUser;
+  drawBasket();
+  startCam(bc => {
+    const p = findBarcode(bc);
+    if (p) return addBasket(p, p.pack === bc ? p.packQty : 1);
+    findProduct(bc);
+  });
 }
+function addBasket(p, n) {
+  const x = basket.find(b => b.code === p.code);
+  if (x) x.n = Math.min(999, x.n + n); else basket.unshift({ code: p.code, n });
+  drawBasket(p.code);
+}
+const basketSum = () => basket.reduce((s, b) => s + (products.find(p => p.code === b.code)?.price || 0) * b.n, 0);
+function drawBasket(flash) {
+  const n = basket.reduce((s, b) => s + b.n, 0);
+  $('#cnt').textContent = n ? `${n}개 담았어요` : '아직 담은 게 없어요';
+  $('#basket').innerHTML = basket.map(b => {
+    const p = products.find(x => x.code === b.code); if (!p) return '';
+    return `<div class="row item ${flash === b.code ? 'flash' : ''}"><span class="l"><b>${esc(longName(p))}</b><em>${p.price === null ? '가격 확인 중' : won(p.price)}${p.count !== null && b.n > p.count ? ` · <u>장부에는 ${Math.max(0, p.count)}개</u>` : ''}</em></span>
+      <span class="mini"><button data-d="-1" data-c="${esc(b.code)}" aria-label="${esc(longName(p))} 하나 빼기">−</button><b>${b.n}</b><button data-d="1" data-c="${esc(b.code)}" aria-label="${esc(longName(p))} 하나 더하기">+</button></span></div>`;
+  }).join('');
+  $('#next').disabled = !n; $('#next').textContent = n ? `${n}개 · ${won(basketSum())} 다음` : '다음';
+  $$('#basket [data-d]').forEach(b => b.onclick = () => {
+    const x = basket.find(y => y.code === b.dataset.c); x.n = Math.min(999, x.n + Number(b.dataset.d));
+    if (x.n < 1) basket = basket.filter(y => y !== x);
+    drawBasket();
+  });
+}
+const flat = s => s.toLowerCase().replace(/[\s·\-/().]/g, '');
+const search = (q, list) => { const w = q.trim().split(/\s+/).map(flat).filter(Boolean); return list.filter(p => { const t = flat(`${p.brand}${p.line}${p.name}${p.vol}${p.kind}`); return w.every(x => t.includes(x)); }); };
+function findProduct(bc) {
+  openSheet(`<h2>${bc ? '아직 등록 안 된 바코드예요' : '이름으로 찾기'}</h2><p class="sub">${bc ? '이름으로 찾아서 담아 주세요.' : '브랜드와 호수를 같이 넣으면 빨라요. 예: 밀본 7nb'}</p>
+    <label class="f"><input id="q" autocomplete="off" placeholder="제품 이름이나 호수" aria-label="제품 이름이나 호수"></label><div id="res"></div><button class="big soft" id="x">닫기</button>`);
+  $('#x').onclick = closeSheet;
+  const show = () => {
+    const q = $('#q').value, r = q.trim() ? search(q, products) : [];
+    r.sort((a, b) => (b.count || 0) - (a.count || 0));
+    $('#res').innerHTML = r.slice(0, 30).map(p => `<button class="row" data-code="${esc(p.code)}"><b>${esc(longName(p))}</b><span>${p.count === null ? '' : `${Math.max(0, p.count)}개 있음`}</span></button>`).join('') || (q.trim() ? '<p class="sub" style="margin-bottom:16px">찾는 제품이 없어요. 관리자에게 알려 주세요.</p>' : '');
+    $$('#res [data-code]').forEach(b => b.onclick = () => { closeSheet(true); addBasket(products.find(p => p.code === b.dataset.code), 1); });
+  };
+  $('#q').oninput = show; $('#q').focus();
+}
+function askUser() {
+  let user = me().id;
+  const others = data.staff.filter(s => s.id !== me().id).sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+  openSheet(`<h2>누가 쓰나요?</h2><div class="pickuser" role="radiogroup" aria-label="쓰는 사람">
+      <button role="radio" data-u="me">나 (${esc(me().name)})</button><button role="radio" data-u="other">다른 분 대신</button><button role="radio" data-u="STORE">매장에서 써요</button></div>
+    <div class="chips" id="others" hidden>${others.map(s => `<button class="chip" data-s="${s.id}">${esc(s.name)}</button>`).join('')}</div>
+    <label class="check" id="ordw"><input type="checkbox" id="ord"><span>미리 주문해 둔 제품이에요 (0원)</span></label>
+    <p class="total"><span>낼 금액</span><strong id="tot"></strong></p><p class="sub" id="hint"></p><p class="err" role="alert"></p>
+    <div class="stack"><button class="big" id="ok">꺼내기</button><button class="big soft" id="x">취소</button></div>`);
+  let mode = 'me';
+  const paint = () => {
+    $$('[data-u]').forEach(b => b.setAttribute('aria-checked', b.dataset.u === mode));
+    $('#others').hidden = mode !== 'other'; $('#ordw').hidden = mode === 'STORE';
+    $$('[data-s]').forEach(b => b.setAttribute('aria-pressed', b.dataset.s === user));
+    $('#tot').textContent = won(mode === 'STORE' || $('#ord').checked ? 0 : basketSum());
+    const s = others.find(x => x.id === user);
+    $('#hint').textContent = mode === 'STORE' ? '교육이나 매장 시술용이에요. 매장 비용으로 남아요.' : mode === 'other' ? (s ? `${s.name}님에게 확인 요청이 가요.` : '쓰는 분을 골라 주세요.') : '';
+    $('#sheet .err').textContent = '';
+  };
+  $$('[data-u]').forEach(b => b.onclick = () => { mode = b.dataset.u; user = mode === 'me' ? me().id : mode === 'STORE' ? 'STORE' : ''; paint(); });
+  $$('[data-s]').forEach(b => b.onclick = () => { user = b.dataset.s; paint(); });
+  $('#ord').onchange = paint; $('#x').onclick = closeSheet; paint();
+  $('#ok').onclick = () => {
+    if (!user) { $('#sheet .err').textContent = '쓰는 분을 골라 주세요.'; return; }
+    const job = { action: 'take', id: newId(), items: basket, user, order: mode !== 'STORE' && $('#ord').checked }, n = basket.reduce((s, b) => s + b.n, 0);
+    push(job); basket = []; closeSheet(); history.back();
+    toast(`${n}개 꺼냈어요`, () => { push({ action: 'cancel', id: newId(), target: job.id }); redraw(); });
+  };
+}
+
+/* ---------- 재고 ---------- */
+let stockQ = '', stockF = 'all';
+const low = p => p.count > 0 && p.base > 0 && p.count < p.base;
+function drawStock() {
+  const seen = products.filter(p => p.count !== null);
+  $('#app').innerHTML = top_('재고') + (seen.length ? `<label class="f"><input id="q" type="search" autocomplete="off" placeholder="제품 이름이나 호수" aria-label="재고 찾기" value="${esc(stockQ)}"></label>
+    <div class="seg three">${[['all', '전체'], ['low', '부족'], ['out', '품절']].map(([k, t]) => `<button data-f="${k}" aria-pressed="${k === stockF}">${t}</button>`).join('')}</div><div id="list"></div>`
+    : `<div class="empty"><h2>아직 센 재고가 없어요</h2><p class="sub">${me().admin ? '관리에서 재고 체크를 시작해 주세요.' : '관리자가 재고를 세면 여기에 보여요.'}</p></div>`);
+  bindTop();
+  if (!seen.length) return;
+  const show = () => {
+    const l = search(stockQ, seen).filter(p => stockF === 'all' || (stockF === 'low' ? low(p) : p.count <= 0));
+    let sec = '';
+    $('#list').innerHTML = l.map(p => {
+      const k = lineKey(p), h = k !== sec ? `<p class="sec">${esc(k)}</p>` : ''; sec = k;
+      return h + `<div class="row"><span class="l"><b>${esc(full(p))}</b><em>${p.price === null ? '가격 확인 중' : won(p.price)}</em></span><strong class="${p.count <= 0 ? 'red' : low(p) ? 'amber' : ''}">${p.count <= 0 ? '품절' : `${p.count}개`}${low(p) ? ' 부족' : ''}</strong></div>`;
+    }).join('') || '<p class="sub empty">해당하는 제품이 없어요.</p>';
+  };
+  $('#q').oninput = e => { stockQ = e.target.value; show(); };
+  $$('[data-f]').forEach(b => b.onclick = () => { stockF = b.dataset.f; $$('[data-f]').forEach(x => x.setAttribute('aria-pressed', x === b)); show(); });
+  show();
+}
+
+/* ---------- 내 정산 ---------- */
+const weekOuts = (staff, w) => groupOuts(data.outs.filter(o => o.week === w && o.user === staff)).reverse();
+const billState = b => b.week === data.week ? '아직 진행 중' : b.sum === b.paid && !b.noPrice ? '입금 확인했어요' : '입금 전';
+function drawMine() {
+  const mine = data.bills.filter(b => b.staff === me().id).map(b => b.week), weeks = [...new Set([data.week, ...mine])].sort().reverse();
+  $('#app').innerHTML = top_('내 정산') + weeks.map(w => {
+    const b = myBill(w) || { week: w, sum: 0, paid: 0, noPrice: 0 }, l = weekOuts(me().id, w);
+    return `<section class="week"><div class="wh"><span><b>${weekName(w)}</b><em>${weekSpan(w)}</em></span><span class="r"><strong>${won(b.sum)}</strong><em class="${billState(b) === '입금 전' ? 'redt' : ''}">${billState(b)}</em></span></div>
+      ${l.length ? l.map(outRow).join('') : '<p class="sub">꺼낸 게 없어요.</p>'}</section>`;
+  }).join('');
+  bindTop(); bindOut();
+}
+
+/* ---------- 관리 ---------- */
+const objections = () => groupOuts(data.outs.filter(o => o.state === '아니에요'));
+const noPrices = () => [...new Set(data.outs.filter(o => billed(o) && cost(o) === null).map(o => o.code))];
+const minus = () => products.filter(p => p.count !== null && p.count < 0);
+const todoCount = () => data ? objections().length + noPrices().length + minus().length : 0;
+const lateBills = () => data.bills.filter(b => b.week < data.week && b.sum !== b.paid);
+function drawAdmin() {
+  const must = products.filter(want), done = must.filter(isDone).length, late = lateBills(), now = data.bills.filter(b => b.week === data.week), t = todoCount();
+  const item = (s, h, d, v, c = '') => `<button class="card row2" data-go="${s}"><span><b>${h}</b><em>${d}</em></span><strong class="${c}">${v}</strong></button>`;
+  $('#app').innerHTML = top_('관리') + `<div class="hero"><p class="sub">이번 주 받을 금액</p><p class="num">${won(now.reduce((s, b) => s + b.sum, 0))}</p><p class="sub">${now.filter(b => b.sum).length}명이 꺼냈어요</p></div><div class="stack">
+    ${item('todo', '확인할 것', '이의, 가격 없는 제품, 안 맞는 재고', t ? `${t}건` : '없음', t ? 'red' : '')}
+    ${item('bills', '정산', late.length ? `지난 주 입금 전 ${late.length}건` : '입금 확인과 사람별 금액', late.length ? won(late.reduce((s, b) => s + b.sum - b.paid, 0)) : '')}
+    ${item('check', '재고 체크', '바코드 등록과 개수 세기', `${done} / ${must.length}`)}
+    ${item('staff', '직원', '계정, 권한, 첫 로그인 코드', `${data.staff.length}명`)}</div>`;
+  bindTop(); $$('[data-go]').forEach(b => b.onclick = () => go(b.dataset.go));
+}
+let billWeek = '';
+function drawBills() {
+  const oldest = data.bills.reduce((m, b) => b.week < m ? b.week : m, addDays(data.week, -28));
+  if (!billWeek || billWeek > data.week) { const l = lateBills().map(b => b.week).sort(); billWeek = l.pop() || data.week; }
+  const l = data.bills.filter(b => b.week === billWeek && (b.sum || b.paid || b.noPrice)).sort((a, b) => (b.sum - b.paid) - (a.sum - a.paid)), left = l.reduce((s, b) => s + b.sum - b.paid, 0);
+  $('#app').innerHTML = subTop('정산') + `<div class="weeknav"><button id="prev" aria-label="이전 주" ${billWeek <= oldest ? 'disabled' : ''}>${ICON_BACK}</button><span><b>${weekName(billWeek)}</b><em>${weekSpan(billWeek)}</em></span><button id="nxt" class="flip" aria-label="다음 주" ${billWeek >= data.week ? 'disabled' : ''}>${ICON_BACK}</button></div>
+    <div class="hero"><p class="sub">${billWeek === data.week ? '지금까지 합계' : '아직 안 들어온 금액'}</p><p class="num">${won(left)}</p></div>
+    ${l.map(b => `<button class="row" data-b="${esc(b.staff)}"><span class="l"><b>${esc(b.name)}</b><em>${b.noPrice ? `가격 없는 제품 ${b.noPrice}개` : billState(b)}</em></span><strong>${won(b.sum)}</strong></button>`).join('') || '<p class="sub">꺼낸 사람이 없어요.</p>'}`;
+  bindTop();
+  $('#prev').onclick = () => { billWeek = addDays(billWeek, -7); render(); };
+  $('#nxt').onclick = () => { billWeek = addDays(billWeek, 7); render(); };
+  $$('[data-b]').forEach(x => x.onclick = () => showBill(l.find(b => b.staff === x.dataset.b)));
+}
+function showBill(b) {
+  const due = b.sum - b.paid, past = b.week < data.week;
+  openSheet(`<h2>${esc(b.name)}님 ${won(b.sum)}</h2><p class="sub">${weekSpan(b.week)} · ${billState(b)}${b.paid && due ? ` · 받은 금액 ${won(b.paid)}` : ''}</p>
+    ${weekOuts(b.staff, b.week).map(outRow).join('')}
+    <div class="stack" style="margin-top:16px">${past && due ? `<button class="big" id="pay">${won(due)} 입금 확인</button>` : ''}${b.paid ? '<button class="big warn" id="un">입금 확인 풀기</button>' : ''}<button class="big soft" id="x">닫기</button></div>`);
+  $('#x').onclick = closeSheet; bindOut();
+  const run = async (job, el, m) => { const r = await act({ week: b.week, staff: b.staff, ...job }, el); if (r.ok || r.error === 'CHANGED') { closeSheet(); render(); } if (r.ok) toast(m); };
+  if ($('#pay')) $('#pay').onclick = e => run({ action: 'pay', sum: due }, e.target, `${b.name}님 입금을 확인했어요`);
+  if ($('#un')) $('#un').onclick = e => run({ action: 'unpay' }, e.target, '입금 확인을 풀었어요');
+}
+function drawTodo() {
+  const a = objections(), b = noPrices(), c = minus();
+  $('#app').innerHTML = subTop('확인할 것') + (a.length + b.length + c.length ? '' : '<div class="empty"><h2>확인할 게 없어요</h2></div>') +
+    a.map(l => `<div class="card"><b>${esc(l[0].userName)}님이 아니라고 했어요</b><p class="sub">${md(l[0].day)} ${esc(l[0].takerName)}님이 대신 꺼냄<br>${esc(itemsText(l))} · ${sumText(l)}</p><button class="big tint" data-r="${esc(l[0].id)}">누가 쓴 건지 정하기</button></div>`).join('') +
+    (b.length ? `<div class="card"><b>가격이 없는 제품</b><p class="sub">${esc(b.map(nameOf).join(', '))}<br>제품마스터 시트의 가격 칸을 채우면 금액에 들어가요.</p></div>` : '') +
+    (c.length ? `<div class="card"><b>장부보다 많이 꺼낸 제품</b><p class="sub">${esc(c.map(p => `${longName(p)} ${p.count}개`).join(', '))}<br>재고 체크에서 처음부터 다시 세어 주세요.</p></div>` : '');
+  bindTop();
+  $$('[data-r]').forEach(x => x.onclick = () => {
+    const l = data.outs.filter(o => o.id === x.dataset.r), o = l[0];
+    openSheet(`<h2>누가 쓴 거예요?</h2><p class="sub">고른 사람의 ${weekName(o.week)} 금액에 들어가요.</p><div class="chips">
+      ${[{ id: 'STORE', name: '매장' }, ...data.staff].map(s => `<button class="chip" data-s="${s.id}">${esc(s.name)}${s.id === o.taker ? '<em>꺼낸 사람</em>' : ''}</button>`).join('')}</div>
+      <div class="stack" style="margin-top:20px"><button class="big soft" id="x">닫기</button></div>`);
+    $('#x').onclick = closeSheet;
+    $$('#sheet [data-s]').forEach(s => s.onclick = async () => { $$('#sheet [data-s]').forEach(y => { y.disabled = true; }); const r = await act({ action: 'resolve', target: o.id, user: s.dataset.s }); closeSheet(); render(); if (r.ok) toast('정리했어요'); });
+  });
+}
+function drawStaff() {
+  const l = [...data.staff].sort((a, b) => b.admin - a.admin || a.name.localeCompare(b.name, 'ko'));
+  $('#app').innerHTML = subTop('직원') + `<p class="sub">이름을 누르면 첫 로그인 코드와 권한을 볼 수 있어요.</p>
+    ${l.map(s => `<button class="row" data-s="${s.id}"><b>${esc(s.name)}</b><span>${[s.admin ? '관리자' : '', s.code ? '로그인 전' : ''].filter(Boolean).join(' · ')}</span></button>`).join('')}
+    <button class="big soft" id="add" style="margin-top:20px">직원 추가</button>`;
+  bindTop();
+  $$('[data-s]').forEach(b => b.onclick = () => showStaff(b.dataset.s));
+  $('#add').onclick = () => {
+    openSheet(`<h2>직원 추가</h2><p class="sub">쌤과 스태프 모두 같은 계정이에요.</p><form><label class="f">이름<input id="nm" maxlength="20" autocomplete="off"></label><p class="err" role="alert"></p><button class="big">추가하기</button></form>`);
+    $('#nm').focus();
+    $('#sheet form').onsubmit = async e => {
+      e.preventDefault(); const name = $('#nm').value.trim();
+      if (!name) { $('#sheet .err').textContent = '이름을 넣어 주세요.'; return; }
+      const r = await act({ action: 'staffAdd', name }, $('#sheet .big')); if (!r.ok) return;
+      render(); showStaff(r.id);
+    };
+  };
+}
+function showStaff(id) {
+  const s = data.staff.find(x => x.id === id); if (!s) return closeSheet();
+  openSheet(`<h2>${esc(s.name)}</h2><p class="sub">${s.admin ? '관리자예요. 재고 체크, 정산, 직원 관리를 할 수 있어요.' : '꺼내기, 재고 보기, 내 정산을 쓸 수 있어요.'}</p>
+    ${s.code ? `<div class="card"><p class="sub">첫 로그인 코드</p><p class="codebig">${esc(s.code)}</p><button class="link" id="cp">안내 문구 복사</button></div>` : ''}
+    <div class="stack"><button class="big soft" id="role">${s.admin ? '관리자에서 빼기' : '관리자로 지정'}</button>
+    ${s.code ? '' : '<button class="big soft" id="reset">비밀번호 초기화</button>'}${id === me().id ? '' : '<button class="big warn" id="off">그만둔 직원으로 바꾸기</button>'}<button class="big soft" id="x">닫기</button></div>`);
+  $('#x').onclick = closeSheet;
+  if ($('#cp')) $('#cp').onclick = async () => {
+    try { await navigator.clipboard.writeText(`플래그십 재고 앱이에요.\n${location.origin}${location.pathname}\n이름: ${s.name}\n첫 로그인 코드: ${s.code}\n아이폰은 사파리, 안드로이드는 크롬으로 열어 주세요.`); toast('복사했어요. 본인에게만 보내 주세요'); }
+    catch { toast('복사하지 못했어요. 코드를 직접 알려 주세요'); }
+  };
+  const again = async (job, el, m) => { const r = await act({ staff: id, ...job }, el); if (r.ok) { render(); showStaff(id); toast(m); } };
+  $('#role').onclick = e => again({ action: 'staffRole', admin: !s.admin }, e.target, '권한을 바꿨어요');
+  if ($('#reset')) $('#reset').onclick = e => sure(e.target, '정말 초기화할까요? 다시 로그인해야 해요', () => again({ action: 'staffReset' }, e.target, '새 코드를 알려 주세요'));
+  if ($('#off')) $('#off').onclick = e => sure(e.target, '정말 바꿀까요? 로그인이 막혀요', async () => { const r = await act({ action: 'staffOff', staff: id }, e.target); if (r.ok) { closeSheet(); render(); toast(`${s.name}님 계정을 멈췄어요`); } });
+}
+/** 한 번 더 눌러야 실행 */
+function sure(btn, text, fn) { if (btn.dataset.sure) return fn(); btn.dataset.sure = 1; btn.textContent = text; }
+
+/* ---------- 시작 ---------- */
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) return;
-  if (screen === 'scan' && (!stream || stream.getVideoTracks()[0].readyState === 'ended')) { $('.msg')?.remove(); startCam(); }
-  if (screen !== 'login') refresh();
+  if (document.hidden || !data) return;
+  if (['scan', 'take'].includes(screen) && (!stream || stream.getVideoTracks()[0].readyState === 'ended')) { $('.msg')?.remove(); startCam(); }
+  refresh();
 });
-setInterval(() => { if (screen !== 'login' && !document.hidden && !queue.length && $('#sheet').hidden) refresh(); }, 45000);
-
-if (me.pin && window.API_URL) { $('#app').innerHTML = '<div class="login"><h1>불러오는 중</h1></div>'; enter(); } else render();
+setInterval(() => { if (data && !document.hidden && !queue.length && $('#sheet').hidden) refresh(); }, 45000);
+(function start() {
+  if (!token) return drawLogin();
+  const saved = store.get('data', null);
+  if (!saved) return enter(store.get('name', ''), token);
+  // 지난번 화면을 먼저 보여 주고 뒤에서 새로 받는다
+  setData(saved); queue.forEach(applyLocal); screen = 'home'; render();
+  if (queue.length) pump(); else refresh();
+})();
