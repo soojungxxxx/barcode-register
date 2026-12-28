@@ -12,6 +12,7 @@ const DRAW = { home: drawHome, stock: drawStock, mine: drawMine, admin: drawAdmi
 const PARENT = { take: 'home', check: 'admin', scan: 'check', bills: 'admin', todo: 'admin', staff: 'admin', inbound: 'admin', recv: 'inbound' };
 const isTab = s => !PARENT[s];
 function render() {
+  if (swapVersion()) return;
   if (!data) return drawLogin();
   if (['admin', 'check', 'scan', 'bills', 'todo', 'staff', 'inbound', 'recv'].includes(screen) && !me().admin) screen = 'home';
   $('#tabs').hidden = !isTab(screen);
@@ -33,6 +34,7 @@ const top_ = t => `<div class="top"><h2>${esc(t)}</h2><button class="sync" id="s
 const subTop = t => `<div class="top"><button class="back" aria-label="뒤로">${ICON_BACK}</button><h2 style="flex:1">${esc(t)}</h2><button class="sync" id="sync"></button></div>`;
 function bindTop() { if ($('.back')) $('.back').onclick = () => history.back(); if ($('#sync')) $('#sync').onclick = refresh; }
 async function refresh() {
+  checkVersion();
   if (queue.length) return pump();
   try { await load(); } catch { offline = true; }
   redraw(); paintSync();

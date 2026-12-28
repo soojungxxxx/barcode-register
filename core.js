@@ -202,3 +202,23 @@ function choose(bc, first, fn, more) {
   if (more) $('#more').onclick = more;
   $('#x').onclick = closeSheet;
 }
+
+/* ---------- 새 버전으로 바꾸기 ---------- */
+const VERSION = new URL(document.querySelector('script[src^="core.js"]').src).searchParams.get('v') || '';
+let newer = '';   // 올라와 있는 더 새로운 버전
+/** 앱을 켜 둔 채 쓰면 예전 화면이 계속 남는다. 올라온 버전을 보고 다르면 바꾼다 */
+async function checkVersion() {
+  try {
+    const t = await (await fetch('index.html?t=' + Date.now(), { cache: 'no-store' })).text(), v = t.match(/core\.js\?v=([\w.-]+)/)?.[1];
+    if (!v || v === VERSION || v === newer) return;
+    newer = v;
+    if (!swapVersion()) toast('앱이 새로 바뀌었어요. 이 화면을 나가면 적용돼요');
+  } catch { /* 연결이 안 되면 다음에 다시 본다 */ }
+}
+/** 하던 일이 없을 때만 바꾼다. 바꿨으면 true */
+function swapVersion() {
+  if (!newer || queue.length || basket.length || ['scan', 'take', 'recv'].includes(screen) || !$('#sheet').hidden || document.activeElement?.tagName === 'INPUT') return false;
+  try { if (sessionStorage.getItem('bc.swap') === newer) return false; sessionStorage.setItem('bc.swap', newer); } catch { return false; }   // 같은 버전으로 두 번 바꾸지 않는다
+  location.replace(location.pathname + '?v=' + newer);
+  return true;
+}
