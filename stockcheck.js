@@ -23,7 +23,7 @@ function drawScan() {
     <button class="link" id="new" style="margin-top:16px">목록에 없는 제품이에요</button>`;
   $('.back').onclick = () => history.back();
   $('#sync').onclick = refresh;
-  $('#type').onclick = askNumber;
+  $('#type').onclick = () => askNumber(onCode);
   $('#new').onclick = () => askNew('');
   drawChips(); paintSync(); startCam(onCode);
 }
@@ -103,7 +103,7 @@ function askAbsent(list) {
     toast(one ? `${full(list[0])} 뺐어요` : `${list.length}개 뺐어요`, () => { push({ action: 'absent', id: newId(), codes, on: false }); if (screen === 'scan') drawChips(); });
   };
 }
-function askNumber() {
+function askNumber(done) {
   openSheet(`<h2>바코드 숫자를 넣어 주세요</h2><p class="sub">막대 아래에 적힌 숫자예요.</p><form><label class="f"><input id="bc" inputmode="numeric" autocomplete="off" maxlength="48" aria-label="바코드 숫자"></label><p class="err" role="alert"></p><button class="big">확인</button></form>`);
   $('#bc').focus();
   $('#sheet form').onsubmit = e => {
@@ -111,7 +111,7 @@ function askNumber() {
     const v = norm($('#bc').value.replace(/\s/g, ''));
     if (!/^[0-9A-Za-z][0-9A-Za-z.\-/]{3,47}$/.test(v)) { $('#sheet .err').textContent = '숫자를 다시 확인해 주세요.'; return; }
     if (/^\d{13}$/.test(v) && [...v].reduce((s, d, i) => s + d * (i % 2 ? 3 : 1), 0) % 10) { $('#sheet .err').textContent = '숫자 하나가 틀린 것 같아요. 다시 확인해 주세요.'; return; }
-    onCode(v);
+    done(v);
   };
 }
 function askNew(bc) {

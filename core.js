@@ -29,7 +29,8 @@ const MSG = {
   HAS_PACK: '이 제품에는 상자 바코드가 이미 있어요.', NO_PRODUCT: '시트에서 제품을 찾을 수 없어요.', NOT_FOUND: '기록을 찾을 수 없어요.',
   BAD_INPUT: '입력한 내용이 올바르지 않아요.', TOO_LATE: '이미 확정됐어요. 고치려면 관리자에게 말해 주세요.', PAID: '입금 확인이 끝난 주예요. 고치려면 관리자가 입금 확인을 먼저 풀어야 해요.',
   WEEK_OPEN: '이번 주는 일요일이 지나야 확인할 수 있어요.', CHANGED: '그 사이 금액이 바뀌었어요. 다시 확인해 주세요.', NO_PRICE: '가격이 없는 제품이 있어요. 시트에 가격을 먼저 넣어 주세요.',
-  SAME_NAME: '같은 이름이 이미 있어요. 구분되게 적어 주세요.', LAST_ADMIN: '관리자가 한 명은 있어야 해요.', SELF: '본인은 뺄 수 없어요.'
+  SAME_NAME: '같은 이름이 이미 있어요. 구분되게 적어 주세요.', LAST_ADMIN: '관리자가 한 명은 있어야 해요.', SELF: '본인은 뺄 수 없어요.',
+  NO_SHEET: '주문표 시트를 열지 못했어요. 시트가 지워졌거나 권한이 바뀌었는지 확인해 주세요.'
 };
 async function call(body) {
   const c = new AbortController(), t = setTimeout(() => c.abort(), 40000);
@@ -114,6 +115,7 @@ function applyLocal(j) {
       if (o.kind === '구매' && (me().admin || o.user === me().id)) bill(o.week, o.user, o.userName, (q.price ?? 0) * x.n);
     });
   }
+  if (j.action === 'receive') applyReceive(j);
   if (j.action === 'cancel') data.outs.filter(o => o.id === j.target && (!j.line || o.line === j.line)).forEach(o => setState(o, '취소'));
   if (j.action === 'answer') data.outs.filter(o => o.id === j.target && o.state === '확인중').forEach(o => setState(o, j.yes ? '확정' : '아니에요'));
   if (j.action === 'save' && p) {
