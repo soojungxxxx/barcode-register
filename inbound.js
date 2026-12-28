@@ -29,11 +29,11 @@ function drawInbound() {
       : `<div class="hero"><p class="sub">아직 안 온 제품</p><p class="num">${total(waiting(), leftOf)}<small>개</small></p>${all.length ? '<button class="big" id="start">택배 받기</button>' : '<p class="sub">주문을 먼저 가져오면 온 수량과 맞춰 볼 수 있어요.</p>'}</div>`) +
     `<button class="big ${all.length || recv ? 'soft' : ''}" id="add">주문 가져오기</button>` +
     (short.length ? `<p class="sec">덜 온 제품</p><div class="card"><b>${short.length}종 ${total(short, leftOf)}개가 덜 왔어요</b><p class="sub">${esc(short.slice(0, 4).map(o => `${orderName(o)} ${leftOf(o)}개`).join(', '))}${short.length > 4 ? ` 외 ${short.length - 4}종` : ''}</p><button class="big tint" id="short">확인하고 거래처에 알리기</button></div>` : '') +
-    bySrc(all).map(l => `<p class="sec">${md(l[0].day)} ${srcName(l[0].src)}</p>` + l.map(b => {
+    bySrc(all).map(l => `<p class="sec">${md(l[0].day)} ${srcName(l[0].src)}</p><div class="list">` + l.map(b => {
       const n = total(b.lines, leftOf);
       return `<button class="row" data-b="${esc(b.key)}"><span class="l"><b>${esc(b.group)}</b><em>${b.lines.length}종${b.lines.some(o => o.seen) ? ' · 일부 왔어요' : ''}</em></span><strong>${n}개</strong></button>`;
-    }).join('')).join('') +
-    (done.length ? `<p class="sec">확인한 택배</p>${done.slice(0, 20).map(l => { const m = missing(l); return `<button class="row" data-v="${esc(l[0].id)}"><span class="l"><b>${md(l[0].day)} ${esc(l[0].at)}</b><em>${esc(l[0].who)} · ${total(l, v => v.n)}개 받음</em></span><strong class="${m ? 'red' : ''}">${m ? `${m}개 부족` : '딱 맞아요'}</strong></button>`; }).join('')}` : '');
+    }).join('') + '</div>').join('') +
+    (done.length ? `<p class="sec">확인한 택배</p><div class="list">${done.slice(0, 20).map(l => { const m = missing(l); return `<button class="row" data-v="${esc(l[0].id)}"><span class="l"><b>${md(l[0].day)} ${esc(l[0].at)}</b><em>${esc(l[0].who)} · ${total(l, v => v.n)}개 받음</em></span><strong class="${m ? 'red' : ''}">${m ? `${m}개 부족` : '딱 맞아요'}</strong></button>`; }).join('')}</div>` : '');
   bindTop();
   if ($('#start')) $('#start').onclick = askArrived;
   if ($('#go')) $('#go').onclick = () => go('recv');
@@ -174,7 +174,7 @@ const rowState = x => x.extra ? 'amber' : x.n === x.want ? 'ok' : x.n > x.want ?
 function drawRecv() {
   if (!recv) { screen = 'inbound'; return render(); }
   $('#app').innerHTML = subTop('택배 확인') + `<div class="cam"><video playsinline muted autoplay></video><div class="aim"></div><p>온 박스를 하나씩 비춰 주세요</p></div>
-    <div class="under"><span class="sub" id="cnt"></span><button class="link" id="type">숫자로 입력</button></div><div id="rows"></div><div class="dock"><button class="big" id="fin">다 확인했어요</button></div>`;
+    <div class="under"><span class="sub" id="cnt"></span><button class="link" id="type">숫자로 입력</button></div><div class="bar" id="prog"><i></i></div><div id="rows" class="list"></div><div class="dock"><button class="big" id="fin">다 확인했어요</button></div>`;
   bindTop();
   $('#type').onclick = () => askNumber(onRecv);
   $('#fin').onclick = askFinish;
@@ -204,7 +204,8 @@ function drawRows(flash) {
   all.sort((a, b) => rank(a) - rank(b));
   const main = all.filter(x => !x.extra), done = main.filter(x => x.n === x.want).length;
   $('#cnt').innerHTML = `<b>${total(main, x => Math.min(x.n, x.want))}</b> / ${total(main, x => x.want)}개 · ${done} / ${main.length}종 맞음`;
-  $('#rows').innerHTML = all.map(x => `<div class="row item ${flash && flash === x.code ? 'flash' : ''}"><span class="l"><b>${esc(x.name)}</b><em class="${rowState(x)}">${x.extra ? '고른 주문에 없어요' : x.n === x.want ? `주문 ${x.want}개 · 맞아요` : x.n > x.want ? `주문 ${x.want}개 · ${x.n - x.want}개 많아요` : `주문 ${x.want}개`}${x.who.length ? `<br><span class="who">${esc(x.who.join(', '))}</span>` : ''}</em>
+  $('#prog i').style.width = `${total(main, x => Math.min(x.n, x.want)) / (total(main, x => x.want) || 1) * 100}%`;
+  $('#rows').innerHTML = all.map(x => `<div class="row item ${rowState(x)} ${flash && flash === x.code ? 'flash' : ''}"><span class="l"><b>${esc(x.name)}</b><em class="${rowState(x)}">${x.extra ? '고른 주문에 없어요' : x.n === x.want ? `주문 ${x.want}개 · 맞아요` : x.n > x.want ? `주문 ${x.want}개 · ${x.n - x.want}개 많아요` : `주문 ${x.want}개`}${x.who.length ? `<br><span class="who">${esc(x.who.join(', '))}</span>` : ''}</em>
       ${x.code ? '' : `<button class="link" data-pick="${esc(x.id)}">제품 고르기</button>`}</span>${stepper(x.key, x.n)}</div>`).join('');
   bindStepper('#rows', (key, n) => {
     if (key[0] === '#') { if (n) recv.hand[key.slice(1)] = n; else delete recv.hand[key.slice(1)]; }

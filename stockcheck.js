@@ -7,11 +7,11 @@ function drawCheck() {
     ${all > done ? `<p class="sub" style="margin-top:10px">첫 입고 때 등록할 제품도 ${all - done}개 끝냈어요</p>` : ''}</div>`;
   let sec = '';
   lines().forEach(l => {
-    if (l.sec !== sec) { sec = l.sec; html += `<p class="sec">${esc(sec)}</p>`; }
+    if (l.sec !== sec) { html += `${sec ? '</div>' : ''}<p class="sec">${esc(l.sec)}</p><div class="list">`; sec = l.sec; }
     const m = l.items.filter(want), d = m.filter(isDone).length;
     html += `<button class="row" data-line="${esc(l.key)}"><b>${esc(l.name)}</b><span class="${m.length && d === m.length ? 'done' : ''}">${!m.length ? '첫 입고 때' : d === m.length ? '다 했어요' : `${d} / ${m.length}`}</span></button>`;
   });
-  $('#app').innerHTML = html;
+  $('#app').innerHTML = html + (sec ? '</div>' : '');
   bindTop();
   $('#app').querySelectorAll('[data-line]').forEach(b => b.onclick = () => { line = b.dataset.line; go('scan'); });
 }
@@ -139,7 +139,7 @@ function alike(name, f) {
 function askNew(bc, share, typed = '') {
   const l = inLine(), f = l.items[0];
   openSheet(`<h2>제품 이름을 넣어 주세요</h2><p class="sub">다른 라인에 이미 있으면 아래에 나와요. 있으면 그걸 골라 주세요.</p><form><label class="f">제품명이나 호수<input id="nm" maxlength="40" autocomplete="off" value="${esc(typed)}"></label><div id="res"></div><p class="err" role="alert"></p><button class="big soft">목록에 없어요. ${esc(l.name)}에 새로 추가</button></form>`);
-  const row = p => `<button type="button" class="row" data-code="${esc(p.code)}"><b>${esc(longName(p))}</b><span style="color:var(--blue)">${isDone(p) ? `${p.count}개 있음, ` : ''}고르기</span></button>`;
+  const row = p => `<button type="button" class="row" data-code="${esc(p.code)}"><b>${esc(longName(p))}</b><span style="color:var(--accent)">${isDone(p) ? `${p.count}개 있음, ` : ''}고르기</span></button>`;
   const bind = () => $$('#sheet [data-code]').forEach(b => b.onclick = () => useOld(products.find(p => p.code === b.dataset.code), bc, share));
   const show = () => {
     const q = $('#nm').value;

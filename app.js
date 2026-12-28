@@ -2,6 +2,7 @@
 /* ---------- 화면 이동 ---------- */
 const ICON_BACK = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>';
 const icon = d => `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const ICON_SCAN = icon('<path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M8 9v6M12 9v6M16 9v6"/>');
 const TABS = [
   ['home', '홈', icon('<path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/>')],
   ['stock', '재고', icon('<path d="M4 8l8-4 8 4v8l-8 4-8-4z"/><path d="M4 8l8 4 8-4M12 12v8"/>')],
@@ -20,6 +21,7 @@ function render() {
     `<button data-tab="${k}" ${k === screen ? 'aria-current="page"' : ''}>${i}<span>${n}</span>${k === 'admin' && todoCount() ? '<i aria-label="확인할 것 있음"></i>' : ''}</button>`).join('');
   $$('[data-tab]').forEach(b => b.onclick = () => { screen = b.dataset.tab; render(); scrollTo(0, 0); });
   $('#app').classList.toggle('tabbed', isTab(screen));
+  $('#app').classList.toggle('camera', ['take', 'scan', 'recv'].includes(screen));
   DRAW[screen](); paintSync();
 }
 /** 새 데이터를 받았을 때. 카메라나 입력 중인 화면은 필요한 곳만 바꾼다 */
@@ -98,14 +100,14 @@ function drawHome() {
   const ask = groupOuts(data.outs.filter(o => o.user === me().id && o.state === '확인중' && o.taker !== me().id));
   const today = groupOuts(data.outs.filter(o => o.day === data.today && o.taker === me().id && o.state !== '취소')).reverse();
   $('#app').innerHTML = `<div class="top"><span class="sub">${esc(me().name)}님</span><button class="sync" id="sync"></button></div>
-    <div class="hero"><p class="sub">이번 주 낼 금액</p><p class="num">${won(b ? b.sum : 0)}</p>
-      <p class="sub">${b && b.noPrice ? `가격 확인 중인 제품 ${b.noPrice}개는 빠져 있어요. ` : ''}${md(addDays(data.week, 7))} 월요일에 입금해요</p></div>
+    <button class="take" id="take">${ICON_SCAN}<span><b>꺼내기</b><em>박스 바코드를 찍어요</em></span></button>
     ${issues.map((x, i) => `<div class="card bad"><b>저장 안 됨</b><p class="sub">${esc(issueText(x))}</p><button class="link" data-issue="${i}">확인했어요</button></div>`).join('')}
-    ${late.map(x => `<button class="card row2" data-mine><span><b>${weekName(x.week)} 입금 전이에요</b><em>${weekSpan(x.week)}</em></span><strong>${won(x.sum - x.paid)}</strong></button>`).join('')}
+    ${late.map(x => `<button class="card row2" data-mine><span><b>${weekName(x.week)} 입금 전이에요</b><em>${weekSpan(x.week)}</em></span><strong class="red">${won(x.sum - x.paid)}</strong></button>`).join('')}
     ${ask.map(l => `<div class="card"><b>${esc(l[0].takerName)}님이 대신 꺼냈어요</b><p class="sub">${esc(itemsText(l))}<br>${l[0].kind === '구매' ? sumText(l) : '미리 주문한 제품이라 0원'}</p>
-      <div class="two"><button class="big soft" data-no="${esc(l[0].id)}">아니에요</button><button class="big tint" data-yes="${esc(l[0].id)}">맞아요</button></div><p class="fine">답하지 않으면 오늘이 지나고 확정돼요.</p></div>`).join('')}
-    <button class="big" id="take">꺼내기</button>
-    ${today.length ? `<p class="sec">오늘 꺼낸 것</p>${today.map(outRow).join('')}` : ''}
+      <div class="two"><button class="big soft" data-no="${esc(l[0].id)}">아니에요</button><button class="big" data-yes="${esc(l[0].id)}">맞아요</button></div><p class="fine">답하지 않으면 오늘이 지나고 확정돼요.</p></div>`).join('')}
+    <button class="card due" data-mine><span class="sub">이번 주 낼 금액</span><strong class="num">${won(b ? b.sum : 0)}</strong>
+      <span class="sub">${b && b.noPrice ? `가격 확인 중인 제품 ${b.noPrice}개는 빠져 있어요. ` : ''}${md(addDays(data.week, 7))} 월요일에 입금해요</span></button>
+    ${today.length ? `<p class="sec">오늘 꺼낸 것</p><div class="list">${today.map(outRow).join('')}</div>` : ''}
     <button class="link quiet" id="out">로그아웃</button>`;
   bindTop(); bindOut();
   $('#take').onclick = () => go('take');
@@ -113,7 +115,7 @@ function drawHome() {
     if (queue.length) return toast('아직 저장 중인 것이 있어요. 잠시 후 다시 해 주세요');
     call({ action: 'logout' }).catch(() => {}); signOut();
   };
-  $$('[data-mine]').forEach(x => x.onclick = () => { screen = 'mine'; render(); });
+  $$('[data-mine]').forEach(x => x.onclick = () => { screen = 'mine'; render(); scrollTo(0, 0); });
   $$('[data-issue]').forEach(x => x.onclick = () => { issues.splice(+x.dataset.issue, 1); store.set('issues', issues); render(); });
   const say = (id, yes) => { push({ action: 'answer', id: newId(), target: id, yes }); render(); toast(yes ? '확인했어요' : '관리자에게 알렸어요. 금액에서 뺐어요'); };
   $$('[data-yes]').forEach(x => x.onclick = () => say(x.dataset.yes, true));
@@ -129,7 +131,7 @@ const who = o => o.kind === '매장' ? '매장에서 사용' : o.user === o.take
 const tag = l => ({ 확인중: '확인 기다리는 중', 아니에요: '관리자 확인 중', 취소: '취소함' }[l[0].state] || '');
 function outRow(l) {
   const o = l[0], bits = [o.at, who(o), o.kind === '주문분' ? '미리 주문한 제품' : '', tag(l)].filter(Boolean).join(' · ');
-  return `<button class="row out ${o.state === '취소' ? 'off' : ''}" data-out="${esc(o.id)}"><span class="l"><b>${esc(itemsText(l))}</b><em>${esc(bits)}</em></span><strong>${o.kind === '구매' ? sumText(l) : '0원'}</strong></button>`;
+  return `<button class="row out ${o.state === '취소' ? 'off' : ''}" data-out="${esc(o.id)}"><span class="l">${l.map(x => `<b>${esc(nameOf(x.code))} <i>${x.n}개</i></b>`).join('')}<em>${esc(bits)}</em></span><strong>${o.kind === '구매' ? sumText(l) : '0원'}</strong></button>`;
 }
 function bindOut() { $$('[data-out]').forEach(b => b.onclick = () => showOut(b.dataset.out)); }
 function showOut(id) {
@@ -169,12 +171,13 @@ const basketSum = () => basket.reduce((s, b) => s + (products.find(p => p.code =
 function drawBasket(flash) {
   const n = basket.reduce((s, b) => s + b.n, 0);
   $('#cnt').textContent = n ? `${n}개 담았어요` : '아직 담은 게 없어요';
-  $('#basket').innerHTML = basket.map(b => {
+  $('#basket').className = n ? 'list' : '';
+  $('#basket').innerHTML = !n ? '<p class="sub empty">박스를 찍으면 여기에 담겨요.</p>' : basket.map(b => {
     const p = products.find(x => x.code === b.code); if (!p) return '';
     return `<div class="row item ${flash === b.code ? 'flash' : ''}"><span class="l"><b>${esc(longName(p))}</b><em>${p.price === null ? '가격 확인 중' : won(p.price)}${p.count !== null && b.n > p.count ? ` · <u>장부에는 ${Math.max(0, p.count)}개</u>` : ''}${b.links.length ? '<br>바코드도 같이 등록해요' : ''}</em></span>
       <span class="mini"><button data-d="-1" data-c="${esc(b.code)}" aria-label="${esc(longName(p))} 하나 빼기">−</button><b>${b.n}</b><button data-d="1" data-c="${esc(b.code)}" aria-label="${esc(longName(p))} 하나 더하기">+</button></span></div>`;
   }).join('');
-  $('#next').disabled = !n; $('#next').textContent = n ? `${n}개 · ${won(basketSum())} 다음` : '다음';
+  $('#next').disabled = !n; $('#next').textContent = n ? `다음 · ${n}개 ${won(basketSum())}` : '다음';
   $$('#basket [data-d]').forEach(b => b.onclick = () => {
     const x = basket.find(y => y.code === b.dataset.c); x.n = Math.min(999, x.n + Number(b.dataset.d));
     if (x.n < 1) basket = basket.filter(y => y !== x);
@@ -243,18 +246,18 @@ let stockQ = '', stockF = 'all';
 const low = p => p.count > 0 && p.base > 0 && p.count < p.base;
 function drawStock() {
   const seen = products.filter(p => p.count !== null);
-  $('#app').innerHTML = top_('재고') + (seen.length ? `<label class="f"><input id="q" type="search" autocomplete="off" placeholder="제품 이름이나 호수" aria-label="재고 찾기" value="${esc(stockQ)}"></label>
-    <div class="seg three">${[['all', '전체'], ['low', '부족'], ['out', '품절']].map(([k, t]) => `<button data-f="${k}" aria-pressed="${k === stockF}">${t}</button>`).join('')}</div><div id="list"></div>`
+  $('#app').innerHTML = top_('재고') + (seen.length ? `<div class="find"><label class="f"><input id="q" type="search" autocomplete="off" placeholder="제품 이름이나 호수" aria-label="재고 찾기" value="${esc(stockQ)}"></label>
+    <div class="seg three">${[['all', '전체'], ['low', '부족'], ['out', '품절']].map(([k, t]) => `<button data-f="${k}" aria-pressed="${k === stockF}">${t}<i></i></button>`).join('')}</div></div><div id="list"></div>`
     : `<div class="empty"><h2>아직 센 재고가 없어요</h2><p class="sub">${me().admin ? '관리에서 재고 체크를 시작해 주세요.' : '관리자가 재고를 세면 여기에 보여요.'}</p></div>`);
   bindTop();
   if (!seen.length) return;
   const show = () => {
-    const l = search(stockQ, seen).filter(p => stockF === 'all' || (stockF === 'low' ? low(p) : p.count <= 0));
-    let sec = '';
-    $('#list').innerHTML = l.map(p => {
-      const k = lineKey(p), h = k !== sec ? `<p class="sec">${esc(k)}</p>` : ''; sec = k;
-      return h + `<div class="row"><span class="l"><b>${esc(full(p))}</b><em>${p.price === null ? '가격 확인 중' : won(p.price)}</em></span><strong class="${p.count <= 0 ? 'red' : low(p) ? 'amber' : ''}">${p.count <= 0 ? '품절' : `${p.count}개`}${low(p) ? ' 부족' : ''}</strong></div>`;
-    }).join('') || '<p class="sub empty">해당하는 제품이 없어요.</p>';
+    const hit = search(stockQ, seen), is = { all: () => true, low, out: p => p.count <= 0 }, m = new Map();
+    $$('[data-f]').forEach(b => { $('i', b).textContent = hit.filter(is[b.dataset.f]).length; });
+    hit.filter(is[stockF]).forEach(p => { const k = lineKey(p); if (!m.has(k)) m.set(k, []); m.get(k).push(p); });
+    const row = p => `<div class="row"><span class="l"><b>${esc(full(p))}</b><em>${p.price === null ? '가격 확인 중' : won(p.price)}</em></span>
+      <span class="have">${p.count <= 0 ? '<i class="tag red">품절</i>' : `${low(p) ? '<i class="tag amber">부족</i>' : ''}<strong>${p.count}개</strong>`}${p.base > 0 && p.count < p.base ? `<em>기준 ${p.base}개</em>` : ''}</span></div>`;
+    $('#list').innerHTML = [...m].map(([k, l]) => `<p class="sec">${esc(k)}</p><div class="list">${l.map(row).join('')}</div>`).join('') || '<p class="sub empty">해당하는 제품이 없어요.</p>';
   };
   $('#q').oninput = e => { stockQ = e.target.value; show(); };
   $$('[data-f]').forEach(b => b.onclick = () => { stockF = b.dataset.f; $$('[data-f]').forEach(x => x.setAttribute('aria-pressed', x === b)); show(); });
@@ -263,12 +266,14 @@ function drawStock() {
 
 /* ---------- 내 정산 ---------- */
 const weekOuts = (staff, w) => groupOuts(data.outs.filter(o => o.week === w && o.user === staff)).reverse();
+const BILL_TAG = { '입금 전': ['red', '입금 전'], '입금 확인했어요': ['green', '입금 확인'] };
+const billTag = b => { const [c, t] = BILL_TAG[billState(b)] || ['', '진행 중']; return `<i class="tag ${c}">${t}</i>`; };
 const billState = b => b.week === data.week ? '아직 진행 중' : b.sum === b.paid && !b.noPrice ? '입금 확인했어요' : '입금 전';
 function drawMine() {
   const mine = data.bills.filter(b => b.staff === me().id).map(b => b.week), weeks = [...new Set([data.week, ...mine])].sort().reverse();
   $('#app').innerHTML = top_('내 정산') + weeks.map(w => {
     const b = myBill(w) || { week: w, sum: 0, paid: 0, noPrice: 0 }, l = weekOuts(me().id, w);
-    return `<section class="week"><div class="wh"><span><b>${weekName(w)}</b><em>${weekSpan(w)}</em></span><span class="r"><strong>${won(b.sum)}</strong><em class="${billState(b) === '입금 전' ? 'redt' : ''}">${billState(b)}</em></span></div>
+    return `<section class="week"><div class="wh"><span><b>${weekName(w)}</b><em>${weekSpan(w)}</em></span><span class="r"><strong>${won(b.sum)}</strong>${billTag(b)}</span></div>
       ${l.length ? l.map(outRow).join('') : '<p class="sub">꺼낸 게 없어요.</p>'}</section>`;
   }).join('');
   bindTop(); bindOut();
@@ -281,13 +286,18 @@ const minus = () => products.filter(p => p.count !== null && p.count < 0);
 const newLinks = () => data.links || [];
 const todoCount = () => data ? objections().length + noPrices().length + minus().length + newLinks().length : 0;
 const lateBills = () => data.bills.filter(b => b.week < data.week && b.sum !== b.paid);
+const ADMIN_ICON = {
+  todo: icon('<circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-5"/>'), bills: icon('<rect x="3.5" y="6" width="17" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/>'),
+  inbound: icon('<path d="M3 6.5h11v10H3zM14 10h4l3 3v3.500h-7z"/><circle cx="7.500" cy="17.500" r="1.800"/><circle cx="17" cy="17.500" r="1.800"/>'), check: ICON_SCAN,
+  staff: icon('<circle cx="9" cy="8.500" r="3.200"/><path d="M3 19c.6-3.300 2.900-5 6-5s5.400 1.700 6 5M15.500 5.700a3 3 0 0 1 0 5.600M17.500 14.500c1.900.7 3.100 2.200 3.500 4.500"/>')
+};
 function drawAdmin() {
   const must = products.filter(want), done = must.filter(isDone).length, late = lateBills(), now = data.bills.filter(b => b.week === data.week), t = todoCount(), waitN = total(waiting(), leftOf), shortN = total(shortLines(), leftOf);
-  const item = (s, h, d, v, c = '') => `<button class="card row2" data-go="${s}"><span><b>${h}</b><em>${d}</em></span><strong class="${c}">${v}</strong></button>`;
-  $('#app').innerHTML = top_('관리') + `<div class="hero"><p class="sub">이번 주 받을 금액</p><p class="num">${won(now.reduce((s, b) => s + b.sum, 0))}</p><p class="sub">${now.filter(b => b.sum).length}명이 꺼냈어요</p></div><div class="stack">
+  const item = (s, h, d, v, c = '') => `<button class="row" data-go="${s}">${ADMIN_ICON[s]}<span class="l"><b>${h}</b><em>${d}</em></span><strong class="${c}">${v}</strong></button>`;
+  $('#app').innerHTML = top_('관리') + `<div class="hero"><p class="sub">이번 주 받을 금액</p><p class="num">${won(now.reduce((s, b) => s + b.sum, 0))}</p><p class="sub">${now.filter(b => b.sum).length}명이 꺼냈어요</p></div><p class="sec">처리할 일</p><div class="list">
     ${item('todo', '확인할 것', '새 바코드, 이의, 가격, 안 맞는 재고', t ? `${t}건` : '없음', t ? 'red' : '')}
-    ${item('bills', '정산', late.length ? `지난 주 입금 전 ${late.length}건` : '입금 확인과 사람별 금액', late.length ? won(late.reduce((s, b) => s + b.sum - b.paid, 0)) : '')}
-    ${data.orders ? item('inbound', '택배 입고', shortN ? `덜 온 제품 ${shortN}개` : '주문한 수량과 온 수량 맞추기', waitN ? `${waitN}개 대기` : '') : ''}
+    ${item('bills', '정산', late.length ? `지난 주 입금 전 ${late.length}건` : '입금 확인과 사람별 금액', late.length ? won(late.reduce((s, b) => s + b.sum - b.paid, 0)) : '', 'red')}
+    ${data.orders ? item('inbound', '택배 입고', shortN ? `덜 온 제품 ${shortN}개` : '주문한 수량과 온 수량 맞추기', waitN ? `${waitN}개 대기` : '') : ''}</div><p class="sec">매장 관리</p><div class="list">
     ${item('check', '재고 체크', '바코드 등록과 개수 세기', `${done} / ${must.length}`)}
     ${item('staff', '직원', '계정, 권한, 첫 로그인 코드', `${data.staff.length}명`)}</div>`;
   bindTop(); $$('[data-go]').forEach(b => b.onclick = () => go(b.dataset.go));
@@ -299,7 +309,7 @@ function drawBills() {
   const l = data.bills.filter(b => b.week === billWeek && (b.sum || b.paid || b.noPrice)).sort((a, b) => (b.sum - b.paid) - (a.sum - a.paid)), left = l.reduce((s, b) => s + b.sum - b.paid, 0);
   $('#app').innerHTML = subTop('정산') + `<div class="weeknav"><button id="prev" aria-label="이전 주" ${billWeek <= oldest ? 'disabled' : ''}>${ICON_BACK}</button><span><b>${weekName(billWeek)}</b><em>${weekSpan(billWeek)}</em></span><button id="nxt" class="flip" aria-label="다음 주" ${billWeek >= data.week ? 'disabled' : ''}>${ICON_BACK}</button></div>
     <div class="hero"><p class="sub">${billWeek === data.week ? '지금까지 합계' : '아직 안 들어온 금액'}</p><p class="num">${won(left)}</p></div>
-    ${l.map(b => `<button class="row" data-b="${esc(b.staff)}"><span class="l"><b>${esc(b.name)}</b><em>${b.noPrice ? `가격 없는 제품 ${b.noPrice}개` : billState(b)}</em></span><strong>${won(b.sum)}</strong></button>`).join('') || '<p class="sub">꺼낸 사람이 없어요.</p>'}`;
+    ${l.length ? `<div class="list">${l.map(b => `<button class="row" data-b="${esc(b.staff)}"><span class="l"><b>${esc(b.name)}</b>${b.noPrice ? `<em>가격 없는 제품 ${b.noPrice}개</em>` : ''}</span>${billTag(b)}<strong>${won(b.sum)}</strong></button>`).join('')}</div>` : '<p class="sub">꺼낸 사람이 없어요.</p>'}`;
   bindTop();
   $('#prev').onclick = () => { billWeek = addDays(billWeek, -7); render(); };
   $('#nxt').onclick = () => { billWeek = addDays(billWeek, 7); render(); };
@@ -353,7 +363,7 @@ function showLink(l) {
 function drawStaff() {
   const l = [...data.staff].sort((a, b) => b.admin - a.admin || a.name.localeCompare(b.name, 'ko'));
   $('#app').innerHTML = subTop('직원') + `<p class="sub">이름을 누르면 첫 로그인 코드와 권한을 볼 수 있어요.</p>
-    ${l.map(s => `<button class="row" data-s="${s.id}"><b>${esc(s.name)}</b><span>${[s.admin ? '관리자' : '', s.code ? '로그인 전' : ''].filter(Boolean).join(' · ')}</span></button>`).join('')}
+    <div class="list" style="margin-top:14px">${l.map(s => `<button class="row" data-s="${s.id}"><b>${esc(s.name)}</b><span>${[s.admin ? '관리자' : '', s.code ? '로그인 전' : ''].filter(Boolean).join(' · ')}</span></button>`).join('')}</div>
     <button class="big soft" id="add" style="margin-top:20px">직원 추가</button>`;
   bindTop();
   $$('[data-s]').forEach(b => b.onclick = () => showStaff(b.dataset.s));
