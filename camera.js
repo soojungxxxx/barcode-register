@@ -71,6 +71,16 @@ async function readFrame(v) {
   canvas.width = Math.round(w * z); canvas.height = Math.round(h * z);
   const c = canvas.getContext('2d', { willReadFrequently: true });
   c.drawImage(v, x, y, w, h, 0, 0, canvas.width, canvas.height);
-  const r = await ZXingWASM.readBarcodes(c.getImageData(0, 0, canvas.width, canvas.height), READ);
+  const d = c.getImageData(0, 0, canvas.width, canvas.height);
+  return await readPixels(d) || await readPixels(invert(d));
+}
+async function readPixels(d) {
+  const r = await ZXingWASM.readBarcodes(d, READ);
   return r[0]?.isValid ? r[0].text : '';
+}
+/** 어두운 바탕에 흰 막대로 인쇄된 바코드(밀본 올디브 보떼 등)는 색을 뒤집어야 읽힌다. tryInvert 옵션으로는 읽히지 않는다 */
+function invert(d) {
+  const x = d.data;
+  for (let i = 0; i < x.length; i += 4) { x[i] = 255 - x[i]; x[i + 1] = 255 - x[i + 1]; x[i + 2] = 255 - x[i + 2]; }
+  return d;
 }
