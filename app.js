@@ -12,8 +12,18 @@ const TABS = [
 const DRAW = { home: drawHome, stock: drawStock, mine: drawMine, admin: drawAdmin, take: drawTake, check: drawCheck, scan: drawScan, bills: drawBills, todo: drawTodo, staff: drawStaff, inbound: drawInbound, recv: drawRecv };
 const PARENT = { take: 'home', check: 'admin', scan: 'check', bills: 'admin', todo: 'admin', staff: 'admin', inbound: 'admin', recv: 'inbound' };
 const isTab = s => !PARENT[s];
+/** 이 폰에만 있는 기록이 남아 있으면 옛 화면에서 마저 끝내게 한다 */
+const settled = () => !queue.length && !issues.length && !recv && !basket.length;
+function drawMoved() {
+  stopCam(); closeSheet(); screen = 'moved'; $('#tabs').hidden = true; $('#app').className = '';
+  $('#app').innerHTML = `<div class="login"><h1>앱 주소가 바뀌었어요</h1><p class="sub">새 주소에서 쓰던 이름과 비밀번호로 로그인해 주세요. 재고와 정산 기록은 그대로 있어요.</p>
+    <div class="stack"><a class="big" href="${esc(window.MOVED_TO)}" style="text-align:center;text-decoration:none">새 주소로 가기</a><button class="big soft" id="cp">주소 복사</button></div>
+    <p class="fine">홈 화면에 추가해 쓰셨다면 새 주소를 사파리나 크롬에서 열고 홈 화면에 다시 추가해 주세요. 옛 아이콘은 지워도 돼요.</p></div>`;
+  $('#cp').onclick = async () => { try { await navigator.clipboard.writeText(window.MOVED_TO); toast('복사했어요'); } catch { toast(window.MOVED_TO); } };
+}
 function render() {
   if (swapVersion()) return;
+  if (settled()) return drawMoved();
   if (!data) return drawLogin();
   if (['admin', 'check', 'scan', 'bills', 'todo', 'staff', 'inbound', 'recv'].includes(screen) && !me().admin) screen = 'home';
   $('#tabs').hidden = !isTab(screen);
@@ -26,7 +36,8 @@ function render() {
 }
 /** 새 데이터를 받았을 때. 카메라나 입력 중인 화면은 필요한 곳만 바꾼다 */
 function redraw() {
-  if (!data) return;
+  if (!data || screen === 'moved') return;
+  if (settled() && isTab(screen) && $('#sheet').hidden) return drawMoved();
   if (screen === 'scan') drawChips(); else if (screen === 'take') drawBasket(); else if (screen === 'recv') drawRows();
   else if ($('#sheet').hidden && document.activeElement?.tagName !== 'INPUT') render();
 }
@@ -46,6 +57,7 @@ async function refresh() {
 function signOut(msg) { stopCam(); token = ''; data = null; products = []; store.del('token'); store.del('data'); closeSheet(); $('#tabs').hidden = true; drawLogin(msg); }
 const pw = (name, label, auto) => `<label class="f">${label}<input name="${name}" type="password" inputmode="numeric" maxlength="6" autocomplete="${auto}" required></label>`;
 function drawLogin(err = '') {
+  if (settled()) return drawMoved();
   screen = 'login';
   $('#app').className = '';
   $('#app').innerHTML = `<form class="login"><h1>플래그십 재고</h1><p class="sub">처음이면 관리자가 알려준 6자리 코드를 넣어 주세요.</p>
@@ -100,6 +112,7 @@ function drawHome() {
   const ask = groupOuts(data.outs.filter(o => o.user === me().id && o.state === '확인중' && o.taker !== me().id));
   const today = groupOuts(data.outs.filter(o => o.day === data.today && o.taker === me().id && o.state !== '취소')).reverse();
   $('#app').innerHTML = `<div class="top"><span class="sub">${esc(me().name)}님</span><button class="sync" id="sync"></button></div>
+    <div class="card bad"><b>앱 주소가 바뀌었어요</b><p class="sub">이 폰에 아직 끝나지 않은 기록이 있어요. ${recv ? '확인하던 택배를 저장하거나 지우면' : issues.length ? '아래 저장 안 된 기록을 확인하면' : '저장이 끝나면'} 새 주소를 알려 드릴게요.</p></div>
     <button class="take" id="take">${ICON_SCAN}<span><b>꺼내기</b><em>박스 바코드를 찍어요</em></span></button>
     ${issues.map((x, i) => `<div class="card bad"><b>저장 안 됨</b><p class="sub">${esc(issueText(x))}</p><button class="link" data-issue="${i}">확인했어요</button></div>`).join('')}
     ${late.map(x => `<button class="card row2" data-mine><span><b>${weekName(x.week)} 입금 전이에요</b><em>${weekSpan(x.week)}</em></span><strong class="red">${won(x.sum - x.paid)}</strong></button>`).join('')}
