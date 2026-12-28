@@ -150,6 +150,7 @@ function drawTake() {
   $('#next').onclick = askUser;
   drawBasket();
   startCam(bc => {
+    if (sharing(bc).length) return choose(bc, p => p.count > 0, p => { closeSheet(true); addBasket(p, p.pack === bc ? p.packQty : 1); }, () => findProduct(''));
     const mine = basket.find(b => b.links && b.links.includes(bc)), p = mine ? products.find(x => x.code === mine.code) : findBarcode(bc);
     if (p) return addBasket(p, p.pack === bc ? p.packQty : 1);
     findProduct(bc);

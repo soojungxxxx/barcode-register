@@ -37,6 +37,7 @@ function drawChips() {
 }
 
 function onCode(bc) {
+  if (sharing(bc).length) return choose(bc, p => want(p) && !isDone(p), p => askCount(p, bc, true), () => askNew(bc, true));
   const p = findBarcode(bc);
   if (p) return askCount(p, bc);
   pick(bc, false);
@@ -53,7 +54,8 @@ function pick(bc, showAll) {
   $('#none').onclick = () => askNew(bc);
   $('#x').onclick = closeSheet;
 }
-function askCount(p, bc) {
+/** share: 다른 제품과 바코드가 같은 것을 알고 고른 경우 */
+function askCount(p, bc, share) {
   const known = p.units.includes(bc) || p.pack === bc, isPack = p.pack === bc, counted = p.count !== null;
   let mode = 'add';
   openSheet(`<h2>${esc(lineKey(p))} ${esc(full(p))}</h2><p class="sub">${known ? '이미 등록한 바코드예요. ' : ''}${counted ? `지금까지 ${p.count}개 셌어요.` : '수납장에 몇 개 있어요?'}</p>
@@ -61,21 +63,21 @@ function askCount(p, bc) {
     <div class="step"><button id="minus" aria-label="하나 빼기">−</button><input id="n" type="number" inputmode="numeric" min="0" max="9999" value="1" aria-label="수량"><button id="plus" aria-label="하나 더하기">+</button></div>
     ${known ? (isPack ? `<p class="sub">${p.packQty}개 든 상자예요. 상자 수를 넣어 주세요.</p>` : '') : `<label class="check"><input type="checkbox" id="pk"><span>여러 개 든 상자 바코드예요</span><input class="q" id="pq" type="number" inputmode="numeric" min="2" max="999" placeholder="몇 개" aria-label="상자에 든 개수" hidden></label>`}
     <p class="err" role="alert"></p>
-    <div class="stack"><button class="big" id="ok">저장하기</button>${known ? '<button class="big warn" id="same">다른 제품인데 바코드가 같아요</button>' : ''}<button class="big soft" id="x">취소</button></div>`);
+    <div class="stack"><button class="big" id="ok">저장하기</button>${known && !share ? '<button class="big warn" id="same">다른 제품인데 바코드가 같아요</button>' : ''}<button class="big soft" id="x">취소</button></div>`);
   const n = $('#n'), bump = d => { n.value = Math.max(0, (parseInt(n.value, 10) || 0) + d); };
   $('#minus').onclick = () => bump(-1); $('#plus').onclick = () => bump(1);
   n.onfocus = () => n.select();
   if ($('#pk')) $('#pk').onchange = e => { $('#pq').hidden = !e.target.checked; if (e.target.checked) $('#pq').focus(); };
   $('#sheet').querySelectorAll('[data-m]').forEach(b => b.onclick = () => { mode = b.dataset.m; $('#sheet').querySelectorAll('[data-m]').forEach(x => x.setAttribute('aria-pressed', x === b)); });
   $('#x').onclick = closeSheet;
-  if ($('#same')) $('#same').onclick = () => { push({ action: 'same', id: newId(), code: p.code, barcode: bc }); closeSheet(); toast('확인할 것으로 남겨 뒀어요'); };
+  if ($('#same')) $('#same').onclick = () => pickSame(p, bc);
   $('#ok').onclick = () => {
     const v = Number(n.value), pk = $('#pk') && $('#pk').checked, q = pk ? Number($('#pq').value) : isPack ? p.packQty : 1;
     const bad = m => { $('#sheet .err').textContent = m; };
     if (n.value === '' || !Number.isInteger(v) || v < 0 || v * q > 9999) return bad('수량을 확인해 주세요.');
     if (pk && (!Number.isInteger(q) || q < 2)) return bad('상자에 몇 개 들었는지 넣어 주세요.');
     if (pk && p.pack) return bad(MSG.HAS_PACK);
-    const job = { action: 'save', id: newId(), code: p.code, barcode: bc, count: v * q, mode, packQty: pk ? q : 0 };
+    const job = { action: 'save', id: newId(), code: p.code, barcode: bc, count: v * q, mode, packQty: pk ? q : 0, ...(share && { share }) };
     push(job); closeSheet(true); drawChips();
     toast(`${full(p)} ${v * q}개 저장했어요`, () => {
       Object.assign(p, job.prev, { units: [...job.prev.units] });
@@ -83,12 +85,21 @@ function askCount(p, bc) {
     });
   };
 }
+/** 찍힌 제품(p)과 바코드는 같지만 다른 제품일 때. 고르면 두 제품이 바코드를 같이 쓴다 */
+function pickSame(p, bc) {
+  openSheet(`<h2>어떤 제품이에요?</h2><p class="sub">${esc(full(p))}와 바코드를 같이 쓰게 돼요. 다음부터는 찍을 때마다 어떤 제품인지 물어봐요.</p>
+    <div class="chips">${siblings(p).map(q => `<button class="chip" data-code="${esc(q.code)}">${esc(full(q))}</button>`).join('')}</div>
+    <div class="stack" style="margin-top:20px"><button class="big soft" id="none">목록에 없는 제품이에요</button><button class="big soft" id="x">취소</button></div>`);
+  $$('#sheet [data-code]').forEach(b => b.onclick = () => askCount(products.find(q => q.code === b.dataset.code), bc, true));
+  $('#none').onclick = () => askNew(bc, true);
+  $('#x').onclick = closeSheet;
+}
 function showProduct(p) {
   if (!p.units.length && !p.pack) return want(p) ? askAbsent([p]) : toast('박스 바코드를 찍으면 연결돼요');
   openSheet(`<h2>${esc(lineKey(p))} ${esc(full(p))}</h2><p class="sub">${p.count === null ? '바코드는 있고, 아직 세지 않았어요' : `${p.count}개 있어요`}<br><span class="code">${p.units.map(esc).join('<br>')}${p.pack ? `<br>${esc(p.pack)} (${p.packQty}개 상자)` : ''}</span></p>
     <div class="stack">${p.units.length ? '<button class="big" id="num">개수 넣기</button>' : ''}<button class="big soft" id="x">닫기</button><button class="big warn" id="un">잘못 연결했어요. 비우고 다시 찍기</button></div>`);
   $('#x').onclick = closeSheet;
-  if ($('#num')) $('#num').onclick = () => askCount(p, p.units[0]);
+  if ($('#num')) $('#num').onclick = () => askCount(p, p.units[0], sharing(p.units[0]).length > 0);
   $('#un').onclick = () => { push({ action: 'unlink', id: newId(), code: p.code }); closeSheet(); drawChips(); toast(`${full(p)} 등록을 비웠어요`); };
 }
 function askAbsent(list) {
@@ -114,7 +125,7 @@ function askNumber(done) {
     done(v);
   };
 }
-function askNew(bc) {
+function askNew(bc, share) {
   const l = inLine(), f = l.items[0];
   openSheet(`<h2>새 제품 추가</h2><p class="sub">${esc(l.name)}에 넣을게요. 가격은 나중에 시트에서 채워요.</p><form><label class="f">제품명이나 호수<input id="nm" maxlength="40" autocomplete="off"></label><p class="err" role="alert"></p><button class="big">추가하기</button></form>`);
   $('#nm').focus();
@@ -128,6 +139,6 @@ function askNew(bc) {
     push({ action: 'add', id: newId(), code, kind: f.kind, brand, line: ln, name });
     drawChips();
     const p = products.find(x => x.code === code);
-    if (bc) askCount(p, bc); else { closeSheet(); toast(`${name} 추가했어요. 이제 찍어 주세요`); }
+    if (bc) askCount(p, bc, share); else { closeSheet(); toast(`${name} 추가했어요. 이제 찍어 주세요`); }
   };
 }

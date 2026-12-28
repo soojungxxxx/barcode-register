@@ -181,6 +181,10 @@ function drawRecv() {
   drawRows(); startCam(onRecv);
 }
 function onRecv(bc) {
+  if (sharing(bc).length) {
+    const wait = recvRows().filter(x => !x.extra && x.n < x.want).map(x => x.code);
+    return choose(bc, p => wait.includes(p.code), p => { closeSheet(true); addRecv(p.code, p.pack === bc ? p.packQty || 1 : 1); });
+  }
   const mine = recv.links.find(l => l.bc === bc), p = mine ? products.find(x => x.code === mine.code) : findBarcode(bc);
   if (!$('#sheet').hidden) closeSheet(true);
   if (!p) return pickRecv(bc);

@@ -151,6 +151,9 @@ function lines() {
 }
 const inLine = () => (lines().find(l => l.key === line) || { items: [], name: '' });
 const findBarcode = bc => products.find(p => p.units.includes(bc) || p.pack === bc);
+/** 색이 달라도 바코드가 같은 제품들 (미엘 조정색 등). 하나뿐이면 빈 목록 */
+const sharing = bc => { const l = products.filter(p => p.units.includes(bc) || p.pack === bc); return l.length > 1 ? l : []; };
+const siblings = p => products.filter(q => q !== p && q.brand === p.brand && lineKey(q) === lineKey(p));
 const norm = s => { s = String(s).trim(); return /^\d{12}$/.test(s) ? '0' + s : s; };
 
 const longName = p => { const l = lineKey(p), f = full(p); return ['펌제', '산화제', '탈색제', '케어·기타', '판매품'].includes(p.kind) ? f : `${l} ${f}`; };
@@ -186,4 +189,16 @@ function paintSync() {
   const el = $('#sync'); if (!el) return;
   el.className = 'sync' + (offline ? ' bad' : '');
   el.textContent = offline ? (queue.length ? `저장 대기 ${queue.length}개` : '연결 안 됨') : queue.length ? `저장 중 ${queue.length}` : '저장됨';
+}
+
+/** 바코드만으로 구분할 수 없는 제품: 박스를 보고 사람이 고른다. first: 먼저 보여 줄 제품인지, more: 여기에 없을 때 */
+function choose(bc, first, fn, more) {
+  const own = sharing(bc), all = [...new Set([...own, ...own.flatMap(siblings)])], a = all.filter(first), b = all.filter(p => !first(p));
+  const chips = l => `<div class="chips">${l.map(p => `<button class="chip" data-code="${esc(p.code)}">${esc(full(p))}</button>`).join('')}</div>`;
+  openSheet(`<h2>어떤 색이에요?</h2><p class="sub">${esc(own[0].brand)} 제품은 색이 달라도 바코드가 같아요. 박스에 적힌 색을 골라 주세요.</p>
+    ${a.length ? chips(a) : ''}${b.length ? (a.length ? '<p class="gap">다른 색</p>' : '') + chips(b) : ''}
+    <div class="stack" style="margin-top:20px">${more ? '<button class="big soft" id="more">여기에 없어요</button>' : ''}<button class="big soft" id="x">다시 찍기</button></div>`);
+  $$('#sheet [data-code]').forEach(b => b.onclick = () => fn(products.find(p => p.code === b.dataset.code)));
+  if (more) $('#more').onclick = more;
+  $('#x').onclick = closeSheet;
 }
