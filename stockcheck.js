@@ -125,20 +125,54 @@ function askNumber(done) {
     done(v);
   };
 }
-function askNew(bc, share) {
+/* 박스는 영어, 목록은 한글인 색이 있어 같은 말로 바꿔 비교한다 */
+const COLORS = Object.entries({ violet: '바이올렛', orange: '오렌지', yellow: '옐로우', forest: '포레스트', purple: '퍼플', green: '그린', brown: '브라운', clear: '클리어', ultra: '울트라', blue: '블루', mint: '민트', pink: '핑크', lime: '라임', neon: '네온', red: '레드', ash: '애쉬', sky: '스카이' });
+const nameKey = t => COLORS.reduce((k, [en, ko]) => k.replaceAll(en, ko), t.toLowerCase().replace(/[^0-9a-z가-힣]/g, ''));
+/** 새로 넣으려는 이름과 같아 보이는 제품. 라인이 달라도 찾는다 */
+function alike(name, f) {
+  const a = nameKey(name);
+  if (a.length < 2) return products.filter(p => p.brand === f.brand && nameKey(p.name) === a);
+  const tail = (x, y) => x.length > y.length && x.endsWith(y) && y.length > 1 && !(/\d/.test(y[0]) && /\d/.test(x[x.length - y.length - 1]));   // C-8/O 와 8 O 는 같고, 17NB 와 7NB 는 다르다
+  const same = p => { const b = nameKey(p.name); return a === b ? 2 : tail(a, b) || tail(b, a) ? 1 : 0; };
+  return products.filter(p => (!p.brand || !f.brand || p.brand === f.brand) && same(p)).sort((p, q) => same(q) - same(p));
+}
+function askNew(bc, share, typed = '') {
   const l = inLine(), f = l.items[0];
-  openSheet(`<h2>새 제품 추가</h2><p class="sub">${esc(l.name)}에 넣을게요. 가격은 나중에 시트에서 채워요.</p><form><label class="f">제품명이나 호수<input id="nm" maxlength="40" autocomplete="off"></label><p class="err" role="alert"></p><button class="big">추가하기</button></form>`);
-  $('#nm').focus();
-  $('#sheet form').onsubmit = e => {
-    e.preventDefault();
-    const name = $('#nm').value.replace(/\s+/g, ' ').replace(/^[\s=+@\-']+/, '').trim();
-    if (!name) { $('#sheet .err').textContent = '이름을 넣어 주세요.'; return; }
+  openSheet(`<h2>제품 이름을 넣어 주세요</h2><p class="sub">다른 라인에 이미 있으면 아래에 나와요. 있으면 그걸 골라 주세요.</p><form><label class="f">제품명이나 호수<input id="nm" maxlength="40" autocomplete="off" value="${esc(typed)}"></label><div id="res"></div><p class="err" role="alert"></p><button class="big soft">목록에 없어요. ${esc(l.name)}에 새로 추가</button></form>`);
+  const row = p => `<button type="button" class="row" data-code="${esc(p.code)}"><b>${esc(longName(p))}</b><span style="color:var(--blue)">${isDone(p) ? `${p.count}개 있음, ` : ''}고르기</span></button>`;
+  const bind = () => $$('#sheet [data-code]').forEach(b => b.onclick = () => useOld(products.find(p => p.code === b.dataset.code), bc, share));
+  const show = () => {
+    const q = $('#nm').value;
+    $('#res').innerHTML = q.trim() ? [...new Set([...alike(q, f), ...search(q, products).sort((x, y) => (y.brand === f.brand) - (x.brand === f.brand))])].slice(0, 12).map(row).join('') : '';
+    $('#sheet .err').textContent = ''; bind();
+  };
+  $('#nm').oninput = show; show(); $('#nm').focus();
+  const add = name => {
     const brand = f.kind === '염모제' ? f.brand : '', ln = ['염모제', '판매품'].includes(f.kind) ? f.line : f.kind;
     const code = [brand, ln, name].map(x => x.replace(/\s+/g, '')).filter(Boolean).join('-');
-    if (l.items.some(p => p.code === code || p.name.replace(/\s/g, '') === name.replace(/\s/g, ''))) { $('#sheet .err').textContent = '이미 목록에 있는 제품이에요.'; return; }
     push({ action: 'add', id: newId(), code, kind: f.kind, brand, line: ln, name });
     drawChips();
     const p = products.find(x => x.code === code);
     if (bc) askCount(p, bc, share); else { closeSheet(); toast(`${name} 추가했어요. 이제 찍어 주세요`); }
   };
+  $('#sheet form').onsubmit = e => {
+    e.preventDefault();
+    const name = $('#nm').value.replace(/\s+/g, ' ').replace(/^[\s=+@\-']+/, '').trim();
+    if (!name) { $('#sheet .err').textContent = '이름을 넣어 주세요.'; return; }
+    if (l.items.some(p => p.name.replace(/\s/g, '') === name.replace(/\s/g, ''))) { $('#sheet .err').textContent = '이미 목록에 있는 제품이에요. 위에서 골라 주세요.'; return; }
+    const old = alike(name, f);
+    if (!old.length) return add(name);
+    openSheet(`<h2>이 제품 아니에요?</h2><p class="sub">${esc(name)}, 이미 목록에 있는 것 같아요. 새로 추가하면 가격이 비고 재고가 둘로 나뉘어요.</p>${old.slice(0, 8).map(row).join('')}
+      <div class="stack" style="margin-top:20px"><button class="big soft" id="x">이름 다시 넣기</button><button class="big warn" id="add">모두 아니에요. ${esc(l.name)}에 새로 추가</button></div>`);
+    bind();
+    $('#x').onclick = () => askNew(bc, share, name);
+    $('#add').onclick = () => add(name);
+  };
+}
+/** 새로 추가하는 대신 이미 있는 제품을 쓴다. 다른 라인이면 그 라인으로 옮겨 간다 */
+function useOld(p, bc, share) {
+  const l = lines().find(x => x.items.includes(p));
+  if (l && l.key !== line) { line = l.key; drawScan(); }
+  if (bc) return askCount(p, bc, share);
+  closeSheet(); toast(`${longName(p)}에 있어요. 이제 박스를 찍어 주세요`);
 }
